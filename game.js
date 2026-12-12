@@ -359,12 +359,29 @@
   }
 
   // ── geometry ──────────────────────────────────────
+  const EDGE = 16, CTRL_SIDE = 24, CTRL_BOTTOM = 26, GAP = 14;
+  let SAFE = { t: 0, r: 0, b: 0, l: 0 }, safeEl = null;
+  function readSafe() {   // zona sicura del telefono (notch, angoli, barra dei gesti)
+    if (!safeEl) {
+      safeEl = document.createElement('div');
+      safeEl.style.cssText = 'position:fixed;left:0;top:0;visibility:hidden;pointer-events:none;padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left)';
+      document.body.appendChild(safeEl);
+    }
+    const cs = getComputedStyle(safeEl);
+    SAFE = { t: parseFloat(cs.paddingTop) || 0, r: parseFloat(cs.paddingRight) || 0, b: parseFloat(cs.paddingBottom) || 0, l: parseFloat(cs.paddingLeft) || 0 };
+  }
   function resize() {
     dpr = Math.min(window.devicePixelRatio || 1, 2);
     W = window.innerWidth; H = window.innerHeight;
     canvas.width = Math.round(W * dpr); canvas.height = Math.round(H * dpr);
+    readSafe();
+    // margini (px CSS): tavola a EDGE dai bordi; sotto la riga in alto (stato e pips a 16 px dall'alto, vedi
+    // .hud in style.css); Undo/Done sotto (26 px dal fondo, 48 px di altezza) o, col telefono in orizzontale,
+    // a destra (24 px dal lato, 110 px di larghezza); GAP tra pulsanti e tavola; più la zona sicura (SAFE)
     const short = H <= 520 && W > H;
-    const top = short ? 52 : 64, bottom = short ? 10 : 74, right = short ? 140 : 10, left = 10;
+    const top = SAFE.t + 16 + (short ? 34 : 38) + 12;
+    const bottom = SAFE.b + (short ? EDGE : CTRL_BOTTOM + 48 + GAP);
+    const right = SAFE.r + (short ? CTRL_SIDE + 110 + GAP : EDGE), left = SAFE.l + EDGE;
     const rot = H > W * 1.1;
     const w = rot ? BH : BW, h = rot ? BW : BH;
     const aw = W - left - right, ah = H - top - bottom;

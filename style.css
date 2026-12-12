@@ -21,8 +21,8 @@ html, body {
 
 .topbar {
   position: absolute;
-  top: max(8px, env(safe-area-inset-top));
-  right: max(8px, env(safe-area-inset-right));
+  top: calc(16px + env(safe-area-inset-top));      /* lontano dall'angolo arrotondato del telefono */
+  right: calc(24px + env(safe-area-inset-right));
   display: flex;
   gap: 8px;
   z-index: 4;
@@ -30,9 +30,9 @@ html, body {
 
 .hud {
   position: absolute;
-  top: max(10px, env(safe-area-inset-top));
-  left: max(12px, env(safe-area-inset-left));
-  right: 120px;
+  top: calc(16px + env(safe-area-inset-top));      /* riga in alto a 24 px dai lati e 16 px dall'alto */
+  left: calc(24px + env(safe-area-inset-left));
+  right: calc(24px + 96px + 12px + env(safe-area-inset-right));   /* non sotto pausa/audio */
   z-index: 3;
   pointer-events: none;
 }
@@ -45,7 +45,7 @@ html, body {
 .turn-actions {
   position: absolute;
   left: 50%;
-  bottom: max(10px, env(safe-area-inset-bottom));
+  bottom: calc(26px + env(safe-area-inset-bottom));   /* sopra la barra dei gesti (game.js, resize) */
   transform: translateX(-50%);
   display: flex;
   gap: 10px;
@@ -59,7 +59,7 @@ html, body {
 @media (max-height: 520px) and (orientation: landscape) {
   .turn-actions {
     left: auto;
-    right: max(10px, env(safe-area-inset-right));
+    right: calc(24px + env(safe-area-inset-right));
     bottom: auto;
     top: 50%;
     transform: translateY(-50%);
