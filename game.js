@@ -1,30 +1,110 @@
-// ================================================================
-//  BACKGAMMON — PewPlay
-//  @bg #1d140e
-//  @accent #d9a441
-//  Regole complete: barra, colpi, uscita, doppi, obbligo di usare il
-//  massimo dei dadi. Contro il computer (euristica) o in due.
-//  board[1..24]: >0 pedine bianche (giocatore 1, va da 24 a 1),
-//               <0 pedine nere (giocatore 2, va da 1 a 24).
-// ================================================================
+// Backgammon — PewPlay
+// Full rules: the bar, hits, bearing off, doubles played four times, the obligation to use as much
+// of the dice as possible, gammon and backgammon. Against the computer, two players on one device
+// or online with the PewPlay module (the host is the referee: it rolls the dice and checks moves).
+// board[1..24]: >0 white checkers (player 1, moves 24 → 1), <0 black checkers (player 2, 1 → 24).
+// Plain script (no modules): works by opening index.html directly.
 (function () {
   'use strict';
-  const { clamp, rand, sfx, store } = PP;
 
   const GAME_ID = 'backgammon';
-  const MODES = ['vs Computer', '2 Players'];
-  const LEVELS = ['Easy', 'Medium', 'Hard'];
-  const BW = 1000, BH = 760;          // tavola in coordinate locali
+  const LEVELS = ['Easy', 'Normal', 'Hard'];
+  const BW = 1000, BH = 760;          // board in local units
   const M = 20, TRAY = 80, BAR = 60;
   const PW = (BW - 2 * M - TRAY - BAR) / 12, PH = 300, CR = Math.min(PW / 2 - 2, 30);
+  const WAIT_AFTER = 9000, GIVE_UP_AFTER = 30000, AWAY_LIMIT = 15000;
 
-  let mode = 0, level = 1;
-  let st;                 // { b: [25], bar: [0,w,b], off: [0,w,b] }
-  let turn, dice, diceUsed, moves, turnStart, phase, selected, aiTimer, aiQueue, winner, rollAnim, noMoveT;
+  // ── colours (light / dark, like the site) ─────────
+  const COL = {};
+  const THEMES = {
+    light: {
+      bg: '#f7f7fa', frame: '#d6c7ac', felt: '#f6f0e4', bar: '#d6c7ac', tray: '#ece2cf', trayLine: '#cdbd9f',
+      ptA: '#c4603f', ptB: '#4f7d99', white: '#ffffff', whiteRing: '#9c9486', black: '#2a2a33', blackRing: '#6b6b7d',
+      die: '#ffffff', dieRing: '#b9b0a0', pip: '#161622', sel: '#6a4af0', hint: 'rgba(106,74,240,.55)', target: 'rgba(106,74,240,.6)', zone: 'rgba(106,74,240,.16)',
+    },
+    dark: {
+      bg: '#0a0a0f', frame: '#2a2a38', felt: '#1c1c27', bar: '#2a2a38', tray: '#14141d', trayLine: '#353546',
+      ptA: '#b4573a', ptB: '#3f7396', white: '#f4f0e6', whiteRing: '#9c9486', black: '#0e0e14', blackRing: '#8e8ea3',
+      die: '#f4f0e6', dieRing: '#6b6b7d', pip: '#161622', sel: '#9d86ff', hint: 'rgba(157,134,255,.6)', target: 'rgba(157,134,255,.65)', zone: 'rgba(157,134,255,.16)',
+    },
+  };
+  function applyTheme() {
+    const t = (window.PewPlayTheme && window.PewPlayTheme.get()) || 'dark';
+    Object.assign(COL, THEMES[t] || THEMES.dark);
+  }
+  applyTheme();
+  window.addEventListener('pewplay-theme', applyTheme);
+
+  const store = {
+    get(k, d) { try { const v = localStorage.getItem(GAME_ID + ':' + k); return v === null ? d : JSON.parse(v); } catch (e) { return d; } },
+    set(k, v) { try { localStorage.setItem(GAME_ID + ':' + k, JSON.stringify(v)); } catch (e) { /* blocked */ } },
+  };
+  const randInt = (a, b) => a + Math.floor(Math.random() * (b - a + 1));
+  const lerp = (a, b, t) => a + (b - a) * t;
+  const ease = t => (t < 0.5 ? 2 * t * t : 1 - Math.pow(-2 * t + 2, 2) / 2);
+
+  // ── DOM ───────────────────────────────────────────
+  const $ = id => document.getElementById(id);
+  const canvas = $('game');
+  const ctx = canvas.getContext('2d');
+  const overlay = $('overlay'), ovTitle = $('ov-title'), ovText = $('ov-text');
+  const startEl = $('start'), recordEl = $('record');
+  const ovPrimary = $('ov-primary'), ovSecondary = $('ov-secondary');
+  const btnPause = $('btn-pause'), btnSound = $('btn-sound');
+  const hudEl = $('hud'), hudDot = $('hud-dot'), hudStatus = $('hud-status'), hudPips = $('hud-pips');
+  const actionsBar = $('turn-actions'), btnUndo = $('btn-undo'), btnDone = $('btn-done');
+  const segBtns = Array.from(document.querySelectorAll('.seg-btn'));
+
+  // ── state ─────────────────────────────────────────
+  let W = 0, H = 0, dpr = 1;
   let view = { s: 1, x: 0, y: 0, rot: false };
-  let anims = [];
+  let mode = 'cpu';                 // cpu | duo | online
+  let level = store.get('level', 1);
+  let soundOn = store.get('sound', true);
+  let state = 'menu';               // menu | playing | paused | over
+  let st, turn = 1, dice = [], diceUsed = [], turnStart, phase = 'move', selected = null;
+  let aiTimer = 0, aiQueue = [], winner = 0, winKind = 1, rollAnim = 0, noMoveT = 0, anims = [];
+  let legalCache = null, moveCount = 0, lastMove = null, ver = 0;
+  let cursor = 0, kbd = false;
+  let ovActions = {};
+  let room = null, net = null;
 
-  // ── REGOLE ──────────────────────────────────────
+  // ── sound ─────────────────────────────────────────
+  let actx = null;
+  function audio() {
+    if (!soundOn) return null;
+    if (!actx) {
+      const AC = window.AudioContext || window.webkitAudioContext;
+      if (!AC) return null;
+      try { actx = new AC(); } catch (e) { return null; }
+    }
+    if (actx.state === 'suspended') actx.resume();
+    return actx;
+  }
+  function tone(f, dur, type, vol, delay) {
+    const a = audio(); if (!a) return;
+    const t = a.currentTime + (delay || 0);
+    const o = a.createOscillator(), g = a.createGain();
+    o.type = type || 'sine'; o.frequency.setValueAtTime(f, t);
+    g.gain.setValueAtTime(0.0001, t);
+    g.gain.exponentialRampToValueAtTime(vol || 0.1, t + 0.008);
+    g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+    o.connect(g).connect(a.destination); o.start(t); o.stop(t + dur + 0.02);
+  }
+  function rattle() { for (let i = 0; i < 5; i++) tone(900 + Math.random() * 900, 0.03, 'square', 0.025, i * 0.045); }
+  const sfx = {
+    roll: rattle,
+    move() { tone(520, 0.06, 'triangle', 0.11); },
+    hit() { tone(240, 0.12, 'triangle', 0.14); tone(160, 0.1, 'sine', 0.08, 0.04); },
+    off() { tone(700, 0.08, 'triangle', 0.1); },
+    undo() { tone(420, 0.08, 'sine', 0.08); },
+    no() { tone(170, 0.08, 'square', 0.04); },
+    click() { tone(660, 0.04, 'sine', 0.05); },
+    win() { [523, 659, 784, 1046].forEach((f, i) => tone(f, 0.25, 'triangle', 0.12, i * 0.1)); },
+    lose() { [392, 330, 262].forEach((f, i) => tone(f, 0.3, 'sine', 0.1, i * 0.13)); },
+  };
+
+  // ── rules ─────────────────────────────────────────
   const sign = p => (p === 1 ? 1 : -1);
   function fresh() {
     const b = Array(25).fill(0);
@@ -38,10 +118,9 @@
     for (let i = 1; i <= 24; i++) { const v = s.b[i]; if (p === 1 && v > 0 && i > 6) return false; if (p === 2 && v < 0 && i < 19) return false; }
     return true;
   }
-  // mosse singole con un dado: { from, to, die } — from 0 = barra, to 0/25 = fuori
+  // single moves with one die: { from, to, die } — from 0 = bar, to 0/25 = borne off
   function singleMoves(s, p, die) {
     const out = [], sg = sign(p);
-    const dest = from => (p === 1 ? from - die : from + die);
     const open = to => sg * s.b[to] >= -1;
     if (s.bar[p]) {
       const to = p === 1 ? 25 - die : die;
@@ -51,13 +130,13 @@
     const home = allHome(s, p);
     for (let i = 1; i <= 24; i++) {
       if (sg * s.b[i] <= 0) continue;
-      const to = dest(i);
+      const to = p === 1 ? i - die : i + die;
       if (to >= 1 && to <= 24) { if (open(to)) out.push({ from: i, to, die }); }
       else if (home) {
         const dist = p === 1 ? i : 25 - i;
         if (dist === die) out.push({ from: i, to: p === 1 ? 0 : 25, die });
         else if (dist < die) {
-          // si può uscire con un dado più alto solo dalla pedina più lontana
+          // a higher die bears off only the farthest checker
           let farther = false;
           for (let j = 1; j <= 24; j++) { const d = p === 1 ? j : 25 - j; if (sg * s.b[j] > 0 && d > dist && d <= 6) farther = true; }
           if (!farther) out.push({ from: i, to: p === 1 ? 0 : 25, die });
@@ -77,10 +156,9 @@
     }
     return hit;
   }
-  // tutte le sequenze legali (rispettando l'obbligo di usare il massimo dei dadi)
+  // every legal sequence (using as much of the dice as possible; the higher die if only one fits)
   function sequences(s, p, ds) {
-    const results = [];
-    const seen = new Set();
+    const results = [], seen = new Set();
     function rec(cur, remaining, path) {
       let any = false;
       const tried = new Set();
@@ -108,383 +186,706 @@
     }
     return best;
   }
-
-  // ── IA ──────────────────────────────────────────
+  const remaining = () => { const r = dice.slice(); for (const u of diceUsed) { const i = r.indexOf(u); if (i >= 0) r.splice(i, 1); } return r; };
+  // single moves allowed now (each one is the start of a longest legal sequence)
+  function legalNow() {
+    if (legalCache) return legalCache;
+    const seqs = sequences(st, turn, remaining());
+    const out = [], k = new Set();
+    for (const q of seqs) if (q.path.length) { const m = q.path[0]; const key = m.from + '-' + m.to + '-' + m.die; if (!k.has(key)) { k.add(key); out.push(m); } }
+    legalCache = out;
+    return out;
+  }
   function pips(s, p) {
     let n = s.bar[p] * 25;
     for (let i = 1; i <= 24; i++) { const v = s.b[i] * sign(p); if (v > 0) n += v * (p === 1 ? i : 25 - i); }
     return n;
   }
+
+  // ── computer ──────────────────────────────────────
+  function raceOnly(s) {
+    if (s.bar[1] || s.bar[2]) return false;
+    let lastW = 0, firstB = 25;
+    for (let i = 1; i <= 24; i++) { if (s.b[i] > 0) lastW = Math.max(lastW, i); if (s.b[i] < 0) firstB = Math.min(firstB, i); }
+    return lastW < firstB;
+  }
   function evalFor(s, p) {
     const o = 3 - p, sg = sign(p);
-    let v = (pips(s, o) - pips(s, p)) * 1.0;
+    let v = pips(s, o) - pips(s, p);
     v += s.off[p] * 12 - s.off[o] * 12;
     v += s.bar[o] * 18 - s.bar[p] * 18;
     const contact = !raceOnly(s);
     for (let i = 1; i <= 24; i++) {
       const c = s.b[i] * sg;
-      const d = p === 1 ? i : 25 - i; // distanza dalla propria uscita
-      if (c >= 2) { v += 5 + (d <= 6 ? 6 : d <= 9 ? 3 : 0); }
+      const d = p === 1 ? i : 25 - i;
+      if (c >= 2) v += 5 + (d <= 6 ? 6 : d <= 9 ? 3 : 0);
       if (c === 1 && contact) {
-        // pedina scoperta: quanti avversari la possono colpire (entro 12)
         let threat = 0;
         for (let j = 1; j <= 24; j++) { const oc = s.b[j] * sign(o); if (oc <= 0) continue; const dist = p === 1 ? i - j : j - i; if (dist < 0 && -dist <= 12) threat++; }
         if (s.bar[o]) threat += 2;
         v -= (level === 2 ? 4 : 3) * Math.min(threat, 4) * (d <= 6 ? 1.5 : 1);
       }
     }
-    // prime: punti consecutivi
     let run = 0, bestRun = 0;
     for (let i = 1; i <= 24; i++) { if (s.b[i] * sg >= 2) { run++; bestRun = Math.max(bestRun, run); } else run = 0; }
     v += bestRun * bestRun * (level === 2 ? 2 : 1);
     return v;
   }
-  function raceOnly(s) {
-    let lastW = 0, firstB = 25;
-    for (let i = 1; i <= 24; i++) { if (s.b[i] > 0) lastW = Math.max(lastW, i); if (s.b[i] < 0) firstB = Math.min(firstB, i); }
-    if (s.bar[1] || s.bar[2]) return false;
-    return lastW < firstB;
-  }
   function aiChoose() {
-    const seqs = sequences(st, turn, dice.length === 4 ? dice.slice() : dice.slice());
+    const seqs = sequences(st, turn, dice.slice());
     if (!seqs.length || !seqs[0].path.length) return [];
-    if (level === 0) return PP.pick(seqs).path;
+    if (level === 0) return seqs[Math.floor(Math.random() * seqs.length)].path;
     let best = seqs[0], bv = -Infinity;
     for (const q of seqs) { const v = evalFor(q.s, turn) + Math.random() * (level === 1 ? 3 : 0.5); if (v > bv) { bv = v; best = q; } }
     return best.path;
   }
 
-  // ── FLUSSO ──────────────────────────────────────
-  function start() {
-    st = fresh(); winner = 0; anims = []; selected = null;
-    // il primo turno: ognuno tira un dado, chi fa di più comincia con quei due numeri
-    let a, b; do { a = PP.randInt(1, 6); b = PP.randInt(1, 6); } while (a === b);
+  // ── game flow ─────────────────────────────────────
+  const isCpuTurn = () => mode === 'cpu' && turn === 2;
+  const myTurn = () => mode === 'duo' || (mode === 'cpu' && turn === 1) || (mode === 'online' && net && turn === net.me);
+  function newGame() {
+    st = fresh(); winner = 0; anims = []; selected = null; moveCount = 0; lastMove = null;
+    // opening roll: each side rolls one die, the higher starts with both numbers
+    let a, b; do { a = randInt(1, 6); b = randInt(1, 6); } while (a === b);
     turn = a > b ? 1 : 2;
     beginTurn([Math.max(a, b), Math.min(a, b)]);
   }
   function beginTurn(forced) {
-    const d = forced || [PP.randInt(1, 6), PP.randInt(1, 6)];
+    const d = forced || [randInt(1, 6), randInt(1, 6)];
     dice = d[0] === d[1] ? [d[0], d[0], d[0], d[0]] : d;
-    diceUsed = []; legalCache = null;
+    diceUsed = []; legalCache = null; selected = null; cursor = 0;
     rollAnim = 0.5;
-    turnStart = clone(st); moves = [];
-    sfx.noise(0.18, 0.18, 2500); sfx.tone(300, 0.05, 'square', 0.05, null, 0.08);
-    selected = null;
-    const legal = sequences(st, turn, dice);
+    turnStart = clone(st);
+    sfx.roll();
+    ver++;
     phase = 'move';
-    if (!legal.length || !legal[0].path.length) { noMoveT = 1.6; phase = 'nomove'; return; }
-    if (mode === 0 && turn === 2) { aiQueue = aiChoose(); aiTimer = 0.8; }
+    if (!legalNow().length) { noMoveT = 1.8; phase = 'nomove'; return; }
+    if (isCpuTurn()) { aiQueue = aiChoose(); aiTimer = 0.8; }
   }
-  // dadi rimasti
-  const remaining = () => { const r = dice.slice(); for (const u of diceUsed) r.splice(r.indexOf(u), 1); return r; };
-  // mosse singole ammesse ora (che restano dentro una sequenza legale massima)
-  let legalCache = null;
-  function legalNow() {
-    if (legalCache) return legalCache;
-    const rem = remaining();
-    const seqs = sequences(st, turn, rem);
-    const out = [];
-    const k = new Set();
-    for (const q of seqs) if (q.path.length) { const m = q.path[0]; const key = `${m.from}-${m.to}-${m.die}`; if (!k.has(key)) { k.add(key); out.push(m); } }
-    legalCache = out;
-    return out;
-  }
-
   function doMove(m) {
     const before = clone(st);
     const hit = applyMove(st, turn, m);
     diceUsed.push(m.die); legalCache = null;
-    moves.push(m);
+    moveCount++; lastMove = { from: m.from, to: m.to, p: turn };
     anims.push({ from: m.from, to: m.to, p: turn, t: 0, fromState: before });
-    sfx.tone(hit ? 260 : 520, 0.06, 'triangle', 0.12);
-    if (hit) { sfx.noise(0.15, 0.2, 1800); PP.shake = 5; }
-    if (st.off[turn] === 15) return finish(turn);
-    selected = null;
-    // il giocatore conferma con "Done" (così può ancora annullare); il computer passa da solo
-    if (!remaining().length || !legalNow().length) { phase = 'done'; aiTimer = mode === 0 && turn === 2 ? 0.5 : Infinity; }
-  }
-
-  function endTurn() { turn = 3 - turn; beginTurn(); }
-
-  function undo() {
-    if (!moves.length || (mode === 0 && turn === 2)) return;
-    st = clone(turnStart); diceUsed = []; moves = []; phase = 'move'; selected = null; legalCache = null;
-    sfx.tone(420, 0.08, 'sine', 0.1, 300);
-  }
-
-  function finish(p) {
-    winner = p;
-    const o = 3 - p;
-    let kind = 1;
-    if (st.off[o] === 0) {
-      kind = 2;
-      if (st.bar[o]) kind = 3;
-      for (let i = 1; i <= 24; i++) { const v = st.b[i] * sign(o); if (v > 0 && (p === 1 ? i <= 6 : i >= 19)) kind = 3; }
+    if (hit) sfx.hit(); else if (m.to === 0 || m.to === 25) sfx.off(); else sfx.move();
+    selected = null; cursor = 0;
+    ver++;
+    if (st.off[turn] === 15) {
+      if (mode === 'online' && net && !net.host) { phase = 'wait'; return; }   // the host announces the end
+      return finish(turn);
     }
-    const name = ['', 'win', 'gammon', 'backgammon'][kind];
-    const key = `stats-${level}`, s = store.get(key, { w: 0, l: 0 });
-    if (mode === 0) { if (p === 1) s.w++; else s.l++; store.set(key, s); }
-    if (p === 1 || mode === 1) sfx.win(); else sfx.lose();
-    PP.burst(PP.W / 2, PP.H / 2, ['#d9a441', '#fff', '#c0392b'], 50, 380, 5, 1.3, 300);
-    const who = mode === 1 ? (p === 1 ? 'White' : 'Black') : p === 1 ? 'You' : 'Computer';
-    PP.game.overDelay = 1200;
-    PP.over(`${who} win${who === 'You' ? '' : 's'}!`, `${kind > 1 ? `A ${name}! ` : ''}${mode === 0 ? `${LEVELS[level]}: ${s.w} wins · ${s.l} losses` : ''}`);
+    // a player confirms with Done (so the moves can still be undone); the computer goes on by itself
+    if (!remaining().length || !legalNow().length) { phase = 'done'; aiTimer = isCpuTurn() ? 0.5 : Infinity; }
+  }
+  function endTurn() { turn = 3 - turn; beginTurn(); }
+  function undo() {
+    if (!diceUsed.length || isCpuTurn() || winner) return false;
+    st = clone(turnStart); diceUsed = []; phase = 'move'; selected = null; legalCache = null; cursor = 0;
+    ver++;
+    sfx.undo();
+    return true;
+  }
+  function gammonKind(p) {
+    const o = 3 - p;
+    if (st.off[o] > 0) return 1;
+    if (st.bar[o]) return 3;
+    for (let i = 1; i <= 24; i++) { const v = st.b[i] * sign(o); if (v > 0 && (p === 1 ? i <= 6 : i >= 19)) return 3; }
+    return 2;
+  }
+  function finish(p) {
+    winner = p; winKind = gammonKind(p); phase = 'over'; ver++;
+    setTimeout(() => showEnd(), 900);
+  }
+  function playerName(p) {
+    if (mode === 'cpu') return p === 1 ? 'You' : 'Computer';
+    if (mode === 'online' && net) return p === net.me ? 'You' : 'Rival';
+    return p === 1 ? 'White' : 'Black';
+  }
+  function showEnd() {
+    if (!winner || state === 'menu') return;
+    state = 'over';
+    keysReset();
+    const kind = ['', '', 'A gammon! ', 'A backgammon! '][winKind];
+    let title, text = kind + playerName(1) + ' ' + st.off[1] + ' off · ' + playerName(2) + ' ' + st.off[2] + ' off';
+    const iWon = mode === 'cpu' ? winner === 1 : mode === 'online' && net ? winner === net.me : true;
+    if (mode === 'cpu') {
+      const s = store.get('stats-' + level, { w: 0, l: 0 });
+      if (winner === 1) s.w++; else s.l++;
+      store.set('stats-' + level, s);
+      title = winner === 1 ? 'You win!' : 'The computer wins';
+      text += '\n' + LEVELS[level] + ': ' + wl(s);
+    } else if (mode === 'duo') title = (winner === 1 ? 'White' : 'Black') + ' wins!';
+    else title = iWon ? 'You win!' : 'Your rival wins';
+    if (iWon) sfx.win(); else sfx.lose();
+    if (mode === 'online') showActions(title, text, 'Rematch', askRematch, 'Leave', () => { leaveOnline(); openMenu(); });
+    else showActions(title, text, 'Play again', () => startLocal(mode), 'Main menu', openMenu);
   }
 
   function update(dt) {
-    rollAnim = Math.max(0, rollAnim - dt);
     for (const a of anims) a.t += dt * 4;
     anims = anims.filter(a => a.t < 1);
     if (winner) return;
-    if (phase === 'nomove') {
-      noMoveT -= dt;
-      if (noMoveT <= 0) endTurn();
-      return;
-    }
-    if (phase === 'done') { aiTimer -= dt; if (aiTimer <= 0 && !anims.length) endTurn(); return; }
-    if (mode === 0 && turn === 2 && phase === 'move' && !anims.length) {
+    if (mode === 'online' && (!net || !net.host)) return;   // the guest only shows what the host sends
+    if (phase === 'nomove') { noMoveT -= dt; if (noMoveT <= 0) endTurn(); return; }
+    if (phase === 'done' && isCpuTurn()) { aiTimer -= dt; if (aiTimer <= 0 && !anims.length) endTurn(); return; }
+    if (isCpuTurn() && phase === 'move' && !anims.length) {
       aiTimer -= dt;
       if (aiTimer <= 0 && rollAnim <= 0) {
         const m = aiQueue.shift();
-        if (m) { doMove(m); aiTimer = 0.45; } else phase = 'done';
+        if (m) { doMove(m); aiTimer = 0.45; } else { phase = 'done'; aiTimer = 0.3; }
       }
     }
   }
 
-  // ── GEOMETRIA ───────────────────────────────────
-  function layout() {
-    const top = 58, bottom = 70;
-    const rot = PP.H > PP.W * 1.1;
-    const w = rot ? BH : BW, h = rot ? BW : BH;
-    const s = Math.min((PP.W - 16) / w, (PP.H - top - bottom) / h);
-    view = { s, rot, x: (PP.W - w * s) / 2, y: top + (PP.H - top - bottom - h * s) / 2, w: w * s, h: h * s };
+  // ── player actions (local or online) ──────────────
+  function playMove(m) {
+    if (mode === 'online' && net && !net.host) {
+      doMove(m);
+      sendReq('mv', { from: m.from, to: m.to, die: m.die });
+      return;
+    }
+    doMove(m);
   }
-  // coordinate locali → schermo
-  function toScreen(x, y) {
-    if (view.rot) return { x: view.x + (BH - y) * view.s, y: view.y + x * view.s };
-    return { x: view.x + x * view.s, y: view.y + y * view.s };
+  function playUndo() {
+    if (!myTurn() || phase === 'wait' || phase === 'over' || phase === 'nomove') return;
+    if (!undo()) return;
+    if (mode === 'online' && net && !net.host) sendReq('undo', null);
+  }
+  function playDone() {
+    if (!myTurn() || phase !== 'done') return;
+    if (mode === 'online' && net && !net.host) { phase = 'wait'; sendReq('done', null); return; }
+    endTurn();
+  }
+
+  // ── geometry ──────────────────────────────────────
+  function resize() {
+    dpr = Math.min(window.devicePixelRatio || 1, 2);
+    W = window.innerWidth; H = window.innerHeight;
+    canvas.width = Math.round(W * dpr); canvas.height = Math.round(H * dpr);
+    const short = H <= 520 && W > H;
+    const top = short ? 52 : 64, bottom = short ? 10 : 74, right = short ? 140 : 10, left = 10;
+    const rot = H > W * 1.1;
+    const w = rot ? BH : BW, h = rot ? BW : BH;
+    const aw = W - left - right, ah = H - top - bottom;
+    const s = Math.min(aw / w, ah / h);
+    view = { s, rot, x: left + (aw - w * s) / 2, y: top + (ah - h * s) / 2 };
+  }
+  function boardTransform() {
+    const s = view.s;
+    if (view.rot) ctx.setTransform(0, s * dpr, -s * dpr, 0, (view.x + BH * s) * dpr, view.y * dpr);
+    else ctx.setTransform(s * dpr, 0, 0, s * dpr, view.x * dpr, view.y * dpr);
   }
   function toLocal(px, py) {
     if (view.rot) return { x: (py - view.y) / view.s, y: BH - (px - view.x) / view.s };
     return { x: (px - view.x) / view.s, y: (py - view.y) / view.s };
   }
-  // x centrale di un punto (1..24)
-  function pointX(i) {
-    const col = i <= 12 ? 12 - i : i - 13;      // 0..11 da sinistra
+  // online guest sees the board from Black's side: point i is drawn where point 25 − i would be
+  const flipped = () => mode === 'online' && net && net.me === 2;
+  const dp = i => (flipped() ? 25 - i : i);
+  const bottomP = () => (flipped() ? 2 : 1);
+  function pointX(d) {
+    const col = d <= 12 ? 12 - d : d - 13;      // 0..11 from the left
     return M + col * PW + (col >= 6 ? BAR : 0) + PW / 2;
   }
-  const isTop = i => i >= 13;
+  const isTop = d => d >= 13;
   function checkerPos(i, k, n) {
+    const d = dp(i);
     const step = n > 5 ? (PH - CR * 2) / (n - 1) : CR * 2;
-    const x = pointX(i);
-    const y = isTop(i) ? M + CR + k * step : BH - M - CR - k * step;
-    return { x, y };
+    return { x: pointX(d), y: isTop(d) ? M + CR + k * step : BH - M - CR - k * step };
   }
-  const barX = () => M + 6 * PW + BAR / 2;
-  function barPos(p, k) { return { x: barX(), y: p === 1 ? BH / 2 + 50 + k * CR * 1.6 : BH / 2 - 50 - k * CR * 1.6 }; }
-  function offPos(p, k) { return { x: BW - TRAY / 2 - 6, y: p === 1 ? BH - M - 8 - k * 15 : M + 8 + k * 15 }; }
+  const barX = M + 6 * PW + BAR / 2;
+  function barPos(p, k) { return { x: barX, y: p === bottomP() ? BH / 2 + 50 + k * CR * 1.6 : BH / 2 - 50 - k * CR * 1.6 }; }
+  function offPos(p, k) { return { x: BW - TRAY / 2 - 6, y: p === bottomP() ? BH - M - 10 - k * 15 : M + 10 + k * 15 }; }
+  function pointAt(l) {
+    for (let d = 1; d <= 24; d++) if (Math.abs(l.x - pointX(d)) < PW / 2 && (isTop(d) ? l.y < BH / 2 : l.y > BH / 2)) return dp(d);
+    return -1;
+  }
 
-  // ── DISEGNO ─────────────────────────────────────
-  function drawBoard(ctx) {
-    const wood = ctx.createLinearGradient(0, 0, BW, BH);
-    wood.addColorStop(0, '#6b3f1f'); wood.addColorStop(1, '#4a2a13');
-    PP.rr(0, 0, BW, BH, 24); ctx.fillStyle = wood; ctx.fill();
-    const felt = '#1f5b46';
-    ctx.fillStyle = felt;
+  // ── drawing ───────────────────────────────────────
+  function rr(x, y, w, h, r) {
+    ctx.beginPath();
+    ctx.moveTo(x + r, y); ctx.arcTo(x + w, y, x + w, y + h, r); ctx.arcTo(x + w, y + h, x, y + h, r);
+    ctx.arcTo(x, y + h, x, y, r); ctx.arcTo(x, y, x + w, y, r); ctx.closePath();
+  }
+  function ring(x, y, r, c, w) { ctx.strokeStyle = c; ctx.lineWidth = w; ctx.beginPath(); ctx.arc(x, y, r, 0, Math.PI * 2); ctx.stroke(); }
+  function disc(x, y, r, c) { ctx.fillStyle = c; ctx.beginPath(); ctx.arc(x, y, r, 0, Math.PI * 2); ctx.fill(); }
+  function drawBoard() {
+    rr(0, 0, BW, BH, 22); ctx.fillStyle = COL.frame; ctx.fill();
+    ctx.fillStyle = COL.felt;
     ctx.fillRect(M, M, PW * 6, BH - 2 * M);
     ctx.fillRect(M + PW * 6 + BAR, M, PW * 6, BH - 2 * M);
-    ctx.fillStyle = '#3a2210'; ctx.fillRect(M + PW * 6, M, BAR, BH - 2 * M);
-    ctx.fillStyle = '#2a170a'; ctx.fillRect(BW - TRAY - 4, M, TRAY - 12, BH - 2 * M);
-    for (let i = 1; i <= 24; i++) {
-      const x = pointX(i), top = isTop(i);
-      ctx.fillStyle = i % 2 ? '#c9b48a' : '#8f2d22';
+    ctx.fillStyle = COL.bar; ctx.fillRect(M + PW * 6, M, BAR, BH - 2 * M);
+    ctx.fillStyle = COL.tray; ctx.fillRect(BW - TRAY - 4, M, TRAY - 12, BH - 2 * M);
+    ctx.fillStyle = COL.trayLine; ctx.fillRect(BW - TRAY - 4, BH / 2 - 1, TRAY - 12, 2);
+    for (let d = 1; d <= 24; d++) {
+      const x = pointX(d), top = isTop(d);
+      ctx.fillStyle = d % 2 ? COL.ptB : COL.ptA;
       ctx.beginPath();
-      if (top) { ctx.moveTo(x - PW / 2 + 2, M); ctx.lineTo(x + PW / 2 - 2, M); ctx.lineTo(x, M + PH); }
-      else { ctx.moveTo(x - PW / 2 + 2, BH - M); ctx.lineTo(x + PW / 2 - 2, BH - M); ctx.lineTo(x, BH - M - PH); }
+      if (top) { ctx.moveTo(x - PW / 2 + 3, M); ctx.lineTo(x + PW / 2 - 3, M); ctx.lineTo(x, M + PH); }
+      else { ctx.moveTo(x - PW / 2 + 3, BH - M); ctx.lineTo(x + PW / 2 - 3, BH - M); ctx.lineTo(x, BH - M - PH); }
       ctx.closePath(); ctx.fill();
     }
   }
-  function checker(ctx, x, y, p, hl) {
-    ctx.save();
-    ctx.shadowColor = 'rgba(0,0,0,.45)'; ctx.shadowBlur = 6; ctx.shadowOffsetY = 3;
-    const g = ctx.createRadialGradient(x - CR * 0.3, y - CR * 0.35, CR * 0.1, x, y, CR);
-    if (p === 1) { g.addColorStop(0, '#ffffff'); g.addColorStop(1, '#d9d2c2'); } else { g.addColorStop(0, '#4a4a4a'); g.addColorStop(1, '#111'); }
-    ctx.fillStyle = g; ctx.beginPath(); ctx.arc(x, y, CR, 0, 7); ctx.fill();
-    ctx.restore();
-    ctx.strokeStyle = p === 1 ? 'rgba(0,0,0,.15)' : 'rgba(255,255,255,.12)'; ctx.lineWidth = 3;
-    ctx.beginPath(); ctx.arc(x, y, CR * 0.62, 0, 7); ctx.stroke();
-    if (hl) { ctx.strokeStyle = '#ffd54a'; ctx.lineWidth = 5; ctx.beginPath(); ctx.arc(x, y, CR + 2, 0, 7); ctx.stroke(); }
+  function checker(x, y, p) {
+    disc(x, y, CR, p === 1 ? COL.white : COL.black);
+    ring(x, y, CR - 1.5, p === 1 ? COL.whiteRing : COL.blackRing, 3);
+    ring(x, y, CR * 0.55, p === 1 ? COL.whiteRing : COL.blackRing, 2);
   }
-  function die(ctx, x, y, n, size, used, rollT) {
+  const PIPS = { 1: [[0, 0]], 2: [[-1, -1], [1, 1]], 3: [[-1, -1], [0, 0], [1, 1]], 4: [[-1, -1], [1, -1], [-1, 1], [1, 1]], 5: [[-1, -1], [1, -1], [0, 0], [-1, 1], [1, 1]], 6: [[-1, -1], [1, -1], [-1, 0], [1, 0], [-1, 1], [1, 1]] };
+  function die(x, y, n, size, used, rollT) {
     ctx.save(); ctx.translate(x, y);
-    if (rollT > 0) ctx.rotate(rollT * 8);
+    if (rollT > 0) ctx.rotate(rollT * 6);
     ctx.globalAlpha = used ? 0.35 : 1;
-    ctx.shadowColor = 'rgba(0,0,0,.4)'; ctx.shadowBlur = 8; ctx.shadowOffsetY = 3;
-    PP.rr(-size / 2, -size / 2, size, size, size * 0.18); ctx.fillStyle = '#fbf6ea'; ctx.fill();
-    ctx.shadowColor = 'transparent';
-    const show = rollT > 0 ? PP.randInt(1, 6) : n;
-    const P = { 1: [[0, 0]], 2: [[-1, -1], [1, 1]], 3: [[-1, -1], [0, 0], [1, 1]], 4: [[-1, -1], [1, -1], [-1, 1], [1, 1]], 5: [[-1, -1], [1, -1], [0, 0], [-1, 1], [1, 1]], 6: [[-1, -1], [1, -1], [-1, 0], [1, 0], [-1, 1], [1, 1]] }[show];
-    for (const [a, b] of P) { ctx.beginPath(); ctx.arc(a * size * 0.26, b * size * 0.26, size * 0.09, 0, 7); ctx.fillStyle = '#2a1a0e'; ctx.fill(); }
+    rr(-size / 2, -size / 2, size, size, size * 0.18); ctx.fillStyle = COL.die; ctx.fill();
+    ctx.strokeStyle = COL.dieRing; ctx.lineWidth = 2; ctx.stroke();
+    const show = rollT > 0 ? 1 + Math.floor((rollT * 40) % 6) : n;
+    for (const [a, b] of PIPS[show]) disc(a * size * 0.26, b * size * 0.26, size * 0.09, COL.pip);
     ctx.restore();
   }
+  // where the keyboard cursor can go
+  function choices() {
+    const legal = legalNow();
+    if (selected === null) {
+      const from = [...new Set(legal.map(m => m.from))];
+      from.sort((a, b) => (a === 0 ? -1 : b === 0 ? 1 : turn === 1 ? b - a : a - b));
+      return from.map(f => ({ from: f }));
+    }
+    const out = [], seen = new Set();
+    for (const m of legal.filter(m => m.from === selected).sort((a, b) => b.die - a.die)) if (!seen.has(m.to)) { seen.add(m.to); out.push({ move: m }); }
+    return out;
+  }
+  function targetPos(m) {
+    if (m.to === 0 || m.to === 25) return { x: BW - TRAY / 2 - 6, y: turn === bottomP() ? BH * 0.75 : BH * 0.25 };
+    const n = Math.abs(st.b[m.to]);
+    const blot = n === 1 && Math.sign(st.b[m.to]) !== sign(turn);
+    return checkerPos(m.to, blot ? 0 : n, blot ? 1 : n + 1);
+  }
+  function sourcePos(f) {
+    if (f === 0) return barPos(turn, st.bar[turn] - 1);
+    const n = Math.abs(st.b[f]);
+    return checkerPos(f, n - 1, n);
+  }
 
-  function draw(ctx, W, H) {
-    layout();
-    const bg = ctx.createRadialGradient(W / 2, H / 2, 10, W / 2, H / 2, Math.max(W, H) * 0.75);
-    bg.addColorStop(0, '#3a2818'); bg.addColorStop(1, '#120c07');
-    ctx.fillStyle = bg; ctx.fillRect(0, 0, W, H);
-    if (!st) st = fresh();
-    ctx.save();
-    if (view.rot) { ctx.translate(view.x + BH * view.s, view.y); ctx.rotate(Math.PI / 2); ctx.scale(view.s, view.s); }
-    else { ctx.translate(view.x, view.y); ctx.scale(view.s, view.s); }
-    ctx.shadowColor = 'rgba(0,0,0,.5)'; ctx.shadowBlur = 30;
-    drawBoard(ctx);
-    ctx.shadowBlur = 0;
-
-    const human = PP.state === 'playing' && !winner && phase === 'move' && (mode === 1 || turn === 1);
+  function draw() {
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.fillStyle = COL.bg; ctx.fillRect(0, 0, W, H);
+    if (!st) return;
+    boardTransform();
+    drawBoard();
+    const human = state !== 'menu' && !winner && phase === 'move' && myTurn() && !anims.length;
     const legal = human ? legalNow() : [];
-    const animTo = new Set(anims.map(a => a.to));
-    // pedine sui punti
+    const moving = new Map();
+    for (const a of anims) if (a.to >= 1 && a.to <= 24) moving.set(a.to, (moving.get(a.to) || 0) + 1);
     for (let i = 1; i <= 24; i++) {
       const v = st.b[i]; if (!v) continue;
       const p = v > 0 ? 1 : 2, n = Math.abs(v);
-      for (let k = 0; k < n; k++) {
-        if (animTo.has(i) && k === n - 1 && anims.some(a => a.to === i && a.t < 1)) continue;
-        const pos = checkerPos(i, k, n);
-        const isSel = selected === i && k === n - 1;
-        const can = human && k === n - 1 && legal.some(m => m.from === i);
-        checker(ctx, pos.x, pos.y, p, isSel);
-        if (can && !isSel) { ctx.strokeStyle = 'rgba(255,213,74,.55)'; ctx.lineWidth = 3; ctx.beginPath(); ctx.arc(pos.x, pos.y, CR + 1, 0, 7); ctx.stroke(); }
-      }
+      for (let k = 0; k < n - (moving.get(i) || 0); k++) { const pos = checkerPos(i, k, n); checker(pos.x, pos.y, p); }
     }
-    // barra e uscite
     for (const p of [1, 2]) {
-      for (let k = 0; k < st.bar[p]; k++) { const pos = barPos(p, k); checker(ctx, pos.x, pos.y, p, selected === 0 && turn === p && k === st.bar[p] - 1); }
-      for (let k = 0; k < st.off[p]; k++) {
+      const offMoving = anims.filter(a => a.p === p && (a.to === 0 || a.to === 25)).length;
+      for (let k = 0; k < st.bar[p]; k++) { const pos = barPos(p, k); checker(pos.x, pos.y, p); }
+      for (let k = 0; k < st.off[p] - offMoving; k++) {
         const pos = offPos(p, k);
-        ctx.fillStyle = p === 1 ? '#efe8d8' : '#1a1a1a'; PP.rr(pos.x - 28, pos.y - 6, 56, 12, 4); ctx.fill();
-        ctx.strokeStyle = 'rgba(0,0,0,.3)'; ctx.lineWidth = 1; ctx.stroke();
+        rr(pos.x - 26, pos.y - 6, 52, 12, 4); ctx.fillStyle = p === 1 ? COL.white : COL.black; ctx.fill();
+        ctx.strokeStyle = p === 1 ? COL.whiteRing : COL.blackRing; ctx.lineWidth = 1.5; ctx.stroke();
       }
     }
-    // pedine in movimento
+    // checkers that can move, and the selected one
+    if (human) {
+      for (const f of new Set(legal.map(m => m.from))) { const pos = sourcePos(f); ring(pos.x, pos.y, CR + 3, f === selected ? COL.sel : COL.hint, f === selected ? 5 : 3); }
+      if (selected !== null) {
+        for (const m of legal.filter(m => m.from === selected)) {
+          if (m.to === 0 || m.to === 25) { ctx.fillStyle = COL.zone; ctx.fillRect(BW - TRAY - 4, turn === bottomP() ? BH / 2 : M, TRAY - 12, BH / 2 - M); }
+          const pos = targetPos(m);
+          disc(pos.x, pos.y, CR * 0.5, COL.target);
+        }
+      }
+      if (kbd) {
+        const ch = choices();
+        if (ch.length) {
+          const c = ch[Math.min(cursor, ch.length - 1)];
+          const pos = c.from !== undefined ? sourcePos(c.from) : targetPos(c.move);
+          ring(pos.x, pos.y, CR + 9, COL.sel, 3);
+        }
+      }
+    }
+    // checkers in motion
     for (const a of anims) {
-      const t = PP.easeInOut(Math.min(1, a.t));
-      const fs = a.fromState;
-      const fromPos = a.from === 0 ? barPos(a.p, fs.bar[a.p] - 1) : checkerPos(a.from, Math.abs(fs.b[a.from]) - 1, Math.abs(fs.b[a.from]));
-      const toPos = a.to === 0 || a.to === 25 ? offPos(a.p, st.off[a.p] - 1) : checkerPos(a.to, Math.abs(st.b[a.to]) - 1, Math.abs(st.b[a.to]));
-      checker(ctx, PP.lerp(fromPos.x, toPos.x, t), PP.lerp(fromPos.y, toPos.y, t) - Math.sin(t * Math.PI) * 40, a.p, false);
+      const t = ease(Math.min(1, a.t)), fs = a.fromState;
+      const fromPos = a.from === 0 ? barPos(a.p, fs.bar[a.p] - 1) : (() => { const n = Math.abs(fs.b[a.from]); return checkerPos(a.from, n - 1, n); })();
+      const toPos = a.to === 0 || a.to === 25 ? offPos(a.p, st.off[a.p] - 1) : (() => { const n = Math.abs(st.b[a.to]); return checkerPos(a.to, n - 1, n); })();
+      checker(lerp(fromPos.x, toPos.x, t), lerp(fromPos.y, toPos.y, t) - Math.sin(t * Math.PI) * 40, a.p);
     }
-    // destinazioni
-    if (human && selected !== null) {
-      for (const m of legal.filter(m => m.from === selected)) {
-        if (m.to === 0 || m.to === 25) { ctx.fillStyle = 'rgba(255,213,74,.35)'; ctx.fillRect(BW - TRAY - 4, turn === 1 ? BH / 2 : M, TRAY - 12, BH / 2 - M); continue; }
-        const n = Math.abs(st.b[m.to]);
-        const pos = checkerPos(m.to, n === 1 && Math.sign(st.b[m.to]) !== sign(turn) ? 0 : n, n + 1);
-        ctx.fillStyle = 'rgba(255,213,74,.5)'; ctx.beginPath(); ctx.arc(pos.x, pos.y, CR * 0.55, 0, 7); ctx.fill();
-      }
-    }
-    // dadi sulla metà destra (o sinistra) del tavolo
-    if (dice && PP.state !== 'menu') {
+    // dice on the half of the player who rolled
+    if (dice.length && state !== 'menu' && !winner) {
       const used = diceUsed.slice();
-      const half = turn === 1 ? M + PW * 6 + BAR + PW * 3 : M + PW * 3;
-      const ds = dice.length === 4 ? dice : dice;
-      ds.forEach((d, i) => {
-        const ui = used.indexOf(d); const isUsed = ui >= 0; if (isUsed) used.splice(ui, 1);
-        const n = ds.length;
-        die(ctx, half + (i - (n - 1) / 2) * 76, BH / 2, d, 60, isUsed, rollAnim);
+      const cx = turn === bottomP() ? M + PW * 6 + BAR + PW * 3 : M + PW * 3;
+      dice.forEach((d, i) => {
+        const ui = used.indexOf(d), isUsed = ui >= 0; if (isUsed) used.splice(ui, 1);
+        die(cx + (i - (dice.length - 1) / 2) * 76, BH / 2, d, 60, isUsed, rollAnim);
       });
     }
-    ctx.restore();
-    PP.drawFx();
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  }
 
-    if (PP.state === 'menu') return;
-    // HUD fuori dalla tavola
-    const name = p => (mode === 0 ? (p === 1 ? 'You' : 'Computer') : p === 1 ? 'White' : 'Black');
-    PP.circle(22, 30, 9, turn === 1 ? '#f4efe2' : '#222'); ctx.strokeStyle = '#999'; ctx.lineWidth = 1; ctx.beginPath(); ctx.arc(22, 30, 9, 0, 7); ctx.stroke();
-    const status = winner ? 'Game over' : phase === 'nomove' ? `${name(turn)}: no legal moves` : mode === 0 && turn === 2 ? 'Computer is playing…' : `${mode === 0 ? 'Your' : `${name(turn)}'s`} move`;
-    PP.text(status, 38, 31, 16, '#fff', 'left', 800);
-    PP.text(`Pips — ${name(1)} ${pips(st, 1)} · ${name(2)} ${pips(st, 2)}`, 16, 50, 11, 'rgba(255,255,255,.6)', 'left', 600);
-    // pulsanti
-    btns = [];
-    if (human || (phase === 'done' && (mode === 1 || turn === 1))) {
-      const bw = 120, bh = 46, y = H - bh - 12;
-      btns.push({ n: 'Undo', x: W / 2 - bw - 6, y, w: bw, h: bh, on: moves.length > 0 });
-      btns.push({ n: 'Done', x: W / 2 + 6, y, w: bw, h: bh, on: phase === 'done' });
-      for (const b of btns) { PP.rr(b.x, b.y, b.w, b.h, 12); ctx.fillStyle = b.n === 'Done' && b.on ? '#d9a441' : 'rgba(255,255,255,.12)'; ctx.fill(); PP.text(b.n, b.x + b.w / 2, b.y + b.h / 2 + 1, 15, b.on ? (b.n === 'Done' ? '#1d140e' : '#fff') : 'rgba(255,255,255,.35)', 'center', 800); }
+  // ── HUD (HTML, so text keeps the page contrast) ──
+  let hudCache = '';
+  function hud() {
+    if (state === 'menu' || !st) { hudEl.classList.add('hidden'); actionsBar.classList.add('hidden'); return; }
+    hudEl.classList.remove('hidden');
+    let status;
+    if (winner) status = playerName(winner) + (playerName(winner) === 'You' ? ' win!' : ' wins!');
+    else if (mode === 'online' && net && !net.ready) status = 'Getting the board…';
+    else if (phase === 'nomove') status = playerName(turn) + ': no legal moves';
+    else if (isCpuTurn()) status = 'Computer is playing…';
+    else if (mode === 'online' && net && turn !== net.me) status = "Rival's turn";
+    else if (phase === 'wait') status = 'Ending your turn…';
+    else if (phase === 'done') status = mode === 'duo' ? (turn === 1 ? 'White' : 'Black') + ': press Done' : 'Press Done to end your turn';
+    else status = mode === 'duo' ? (turn === 1 ? "White's move" : "Black's move") : 'Your move' + (mode === 'online' && net ? ' (' + (net.me === 1 ? 'White' : 'Black') + ')' : '');
+    const fp = mode === 'online' && net && net.me === 2 ? [2, 1] : [1, 2];
+    const pipsTxt = 'Pips: ' + fp.map(p => playerName(p) + ' ' + pips(st, p)).join(' · ');
+    const showBtns = !winner && myTurn() && (phase === 'move' || phase === 'done') && state !== 'over';
+    const key = status + '|' + pipsTxt + '|' + turn + '|' + showBtns + '|' + diceUsed.length + '|' + phase;
+    if (key === hudCache) return;
+    hudCache = key;
+    hudStatus.textContent = status;
+    hudPips.textContent = pipsTxt;
+    hudDot.className = 'hud-dot ' + (turn === 1 ? 'white' : 'black');
+    actionsBar.classList.toggle('hidden', !showBtns);
+    btnUndo.disabled = !diceUsed.length;
+    btnDone.disabled = phase !== 'done';
+  }
+
+  // ── loop ──────────────────────────────────────────
+  let last = performance.now();
+  function frame(now) {
+    const dt = Math.min(0.05, (now - last) / 1000);
+    last = now;
+    rollAnim = Math.max(0, rollAnim - dt);
+    if (state === 'playing' || (mode === 'online' && net && state !== 'menu')) update(dt);
+    else for (const a of anims) a.t = 1;
+    if (mode === 'online' && net && net.host && net.sentVer !== ver) hostSnap();
+    draw();
+    hud();
+    requestAnimationFrame(frame);
+  }
+
+  // ── online ────────────────────────────────────────
+  // Host = White (player 1) and referee: it rolls, checks each of the guest's moves and sends the
+  // whole table after every change (numbered). The guest plays its moves at once on its own screen
+  // and takes the host's table when all its requests have been answered.
+  function sendMsg(k, d) {
+    if (!room) return;
+    if (!room.sendDirect({ k, d }, { reliable: true })) room.send(k, d).catch(() => {});
+  }
+  function sendReq(k, d) {
+    if (!net) return;
+    net.req++;
+    sendMsg(k, { r: net.req, d });
+  }
+  function heard() {
+    if (!net) return;
+    net.lastSeen = performance.now();
+    if (net.waiting) {
+      net.waiting = false;
+      if (net.restore) { const fn = net.restore; net.restore = null; fn(); }
     }
   }
-  let btns = [];
-
-  // ── INPUT ───────────────────────────────────────
-  function pointerDown(p) {
-    for (const b of btns) if (b.on && p.x >= b.x && p.x <= b.x + b.w && p.y >= b.y && p.y <= b.y + b.h) {
-      if (b.n === 'Undo') undo(); else if (b.n === 'Done') { aiTimer = 0; phase = 'done'; }
-      return;
+  function startOnline(r) {
+    leaveOnline();
+    room = r;
+    mode = 'online';
+    net = {
+      host: r.isHost, me: r.isHost ? 1 : 2, mid: 0, n: 0, req: 0, ack: 0, sentVer: -1, ready: r.isHost,
+      again: new Set(), lastSeen: performance.now(), waiting: false, restore: null, hb: 0, timers: [], pending: null,
+    };
+    if (net.host) r.markPlaying();
+    const handle = (k, d) => {
+      if (!net) return;
+      heard();
+      if (k === 'hb') return;
+      if (net.host) {
+        if (k === 'again') { net.again.add('guest'); maybeRematch(); return; }
+        if (k === 'hi') { hostSnap(true); return; }
+        if (!d || !Number.isInteger(d.r) || d.r <= net.ack) return;
+        net.ack = d.r;
+        if (turn === 2 && !winner) {
+          if (k === 'mv' && phase === 'move' && d.d) {
+            const m = legalNow().find(x => x.from === d.d.from && x.to === d.d.to && x.die === d.d.die);
+            if (m) doMove(m);
+          } else if (k === 'undo') undo();
+          else if (k === 'done' && phase === 'done') endTurn();
+        }
+        hostSnap(true);
+      } else if (k === 'snap') guestSnap(d);
+    };
+    r.on('direct-message', m => { if (m && typeof m.k === 'string') handle(m.k, m.d); });
+    r.on('event', e => { if (!e.mine) handle(e.type, e.d); });
+    r.on('state', s => { if (net && !net.host && s) handle('snap', s); });
+    r.on('players-data', all => { for (const uid in all) if (uid !== r.uid && all[uid]) heard(); });
+    r.on('player-left', () => leftAlone('Your rival left the match.'));
+    r.on('closed', ev => { if (ev && ev.reason !== 'left') leftAlone('The match was closed.'); });
+    // heartbeat every 2 s: nothing else moves while a player is thinking
+    net.timers.push(setInterval(() => {
+      if (!net || !room) return;
+      net.hb++;
+      if (!room.sendDirect({ k: 'hb', d: null })) room.send('hb', null).catch(() => {});
+      room.setMine({ hb: net.hb }).catch(() => {});
+    }, 2000));
+    net.timers.push(setInterval(watchdog, 500));
+    hideOverlay();
+    state = 'playing';
+    if (net.host) newOnlineMatch();
+    else {
+      st = fresh(); dice = []; diceUsed = []; winner = 0; phase = 'wait'; turn = 1; anims = [];
+      sendMsg('hi', null);
+      if (r.state) handle('snap', r.state);
     }
-    if (winner || phase !== 'move' || (mode === 0 && turn === 2)) return;
-    const l = toLocal(p.x, p.y);
+  }
+  function newOnlineMatch() {
+    net.mid = 1 + Math.floor(Math.random() * 1e9);
+    net.again.clear();
+    newGame();
+    state = 'playing';
+    hideOverlay();
+    hostSnap(true);
+  }
+  function hostSnap(force) {
+    if (!net || !net.host || !room || !net.mid) return;
+    if (!force && net.sentVer === ver) return;
+    net.sentVer = ver;
+    net.n++;
+    const s = {
+      mid: net.mid, n: net.n, ack: net.ack, b: st.b.slice(1), bar: [st.bar[1], st.bar[2]], off: [st.off[1], st.off[2]],
+      t: turn, d: dice.slice(), u: diceUsed.slice(), ph: phase, w: winner, k: winKind, mc: moveCount, lm: lastMove,
+    };
+    room.sendDirect({ k: 'snap', d: s }, { reliable: true });
+    room.replaceState(s).catch(() => {});
+  }
+  const okNum = (v, a, b) => Number.isInteger(v) && v >= a && v <= b;
+  function guestSnap(s) {
+    if (!net || net.host || !s || !Number.isInteger(s.mid) || !Number.isInteger(s.n)) return;
+    if (!Array.isArray(s.b) || s.b.length !== 24 || !s.b.every(v => okNum(v, -15, 15))) return;
+    if (s.mid === net.mid && s.n <= net.n) return;            // old or out of order
+    if (s.mid === net.mid && s.ack < net.req) { if (!net.pending) net.pendingAt = performance.now(); net.pending = s; return; }   // my moves are still on their way
+    applySnap(s);
+  }
+  function applySnap(s) {
+    const newMatch = s.mid !== net.mid;
+    const prevTurn = turn, prevSt = st ? clone(st) : null;
+    net.mid = s.mid; net.n = s.n; net.pending = null; net.ready = true;
+    if (newMatch) { net.req = Math.max(net.req, s.ack || 0); anims = []; }
+    st = { b: [0].concat(s.b), bar: [0, s.bar[0] | 0, s.bar[1] | 0], off: [0, s.off[0] | 0, s.off[1] | 0] };
+    turn = s.t === 2 ? 2 : 1;
+    dice = Array.isArray(s.d) ? s.d.filter(v => okNum(v, 1, 6)) : [];
+    diceUsed = Array.isArray(s.u) ? s.u.filter(v => okNum(v, 1, 6)) : [];
+    phase = ['move', 'done', 'nomove', 'over'].indexOf(s.ph) >= 0 ? s.ph : 'move';
+    legalCache = null;
+    if (turn !== prevTurn || newMatch) { selected = null; cursor = 0; rollAnim = newMatch || turn !== prevTurn ? 0.5 : 0; if (!newMatch) sfx.roll(); }
+    if (turn === net.me && (turn !== prevTurn || !diceUsed.length || newMatch)) turnStart = clone(st);
+    // animate the rival's moves
+    if (!newMatch && prevSt && s.lm && s.mc > (net.mc || 0) && s.lm.p !== net.me && s.mc === (net.mc || 0) + 1) {
+      anims.push({ from: s.lm.from, to: s.lm.to, p: s.lm.p, t: 0, fromState: prevSt });
+      sfx.move();
+    }
+    net.mc = s.mc;
+    if (newMatch) {
+      winner = 0; state = 'playing';
+      if (!net.waiting) hideOverlay();
+    }
+    if (s.w && !winner) { winner = s.w; winKind = s.k || 1; phase = 'over'; setTimeout(showEnd, 900); }
+  }
+  function askRematch() {
+    if (!net) return;
+    ovText.textContent = 'Waiting for your rival…';
+    if (net.host) { net.again.add('host'); maybeRematch(); }
+    else sendMsg('again', null);
+  }
+  function maybeRematch() {
+    if (!net || !net.host || net.again.size < 2 || !winner) return;
+    newOnlineMatch();
+  }
+  function watchdog() {
+    if (!net) return;
+    // a table held back while my moves were travelling: take it once they are answered (or after 3 s)
+    if (!net.host && net.pending && performance.now() - net.pendingAt > 3000) { net.req = Math.max(net.req, net.pending.ack); applySnap(net.pending); }
+    const silent = performance.now() - net.lastSeen;
+    if (silent > GIVE_UP_AFTER) { leftAlone('Your rival lost the connection or closed the game.'); return; }
+    if (silent > WAIT_AFTER && !net.waiting) {
+      net.waiting = true;
+      const shown = !overlay.classList.contains('hidden');
+      const saved = shown ? { title: ovTitle.textContent, text: ovText.textContent, p1: ovPrimary.textContent, p2: ovSecondary.textContent, a: ovActions, sec: !ovSecondary.classList.contains('hidden') } : null;
+      net.restore = () => { if (saved) showActions(saved.title, saved.text, saved.p1, saved.a.primary, saved.sec ? saved.p2 : null, saved.a.secondary); else hideOverlay(); };
+      showActions('Connection', 'Waiting for your rival…\nThe match ends if they do not come back.', 'Leave match', () => { leaveOnline(); openMenu(); }, null, null);
+    }
+  }
+  function leftAlone(msg) {
+    if (!net) return;
+    leaveOnline();
+    state = 'over';
+    winner = winner || 0;
+    showActions('Match over', msg, 'Main menu', openMenu, null, null);
+  }
+  function leaveOnline() {
+    const r = room;
+    if (net) net.timers.forEach(t => clearInterval(t));
+    net = null; room = null;
+    if (r) r.leave().catch(() => {});
+  }
+
+  // ── menus & panels ────────────────────────────────
+  function startLocal(m, lv) {
+    leaveOnline();
+    mode = m;
+    if (lv !== undefined) { level = lv; store.set('level', lv); }
+    newGame();
+    state = 'playing';
+    hideOverlay();
+  }
+  function wl(s) { return s.w + (s.w === 1 ? ' win' : ' wins') + ' · ' + s.l + (s.l === 1 ? ' loss' : ' losses'); }
+  function recordText() {
+    const s = store.get('stats-' + level, { w: 0, l: 0 });
+    return s.w + s.l ? LEVELS[level] + ' record: ' + wl(s) : '';
+  }
+  function paintLevel() { segBtns.forEach(b => b.setAttribute('aria-pressed', String(Number(b.dataset.level) === level))); recordEl.textContent = recordText(); }
+  function openMenu() {
+    leaveOnline();
+    state = 'menu';
+    mode = 'cpu';
+    winner = 0; anims = [];
+    if (!st) st = fresh();
+    overlay.classList.add('hidden');
+    startEl.classList.remove('hidden');
+    startEl.scrollTop = 0;
+    paintLevel();
+  }
+  function showActions(title, text, primary, onPrimary, secondary, onSecondary) {
+    ovTitle.textContent = title;
+    ovText.textContent = text || '';
+    ovPrimary.textContent = primary;
+    ovSecondary.textContent = secondary || '';
+    ovSecondary.classList.toggle('hidden', !secondary);
+    ovActions = { primary: onPrimary, secondary: onSecondary };
+    overlay.classList.remove('hidden');
+  }
+  function hideOverlay() { overlay.classList.add('hidden'); startEl.classList.add('hidden'); }
+  function pause() {
+    if (state !== 'playing') return;
+    state = 'paused';
+    if (mode === 'online') showActions('Online match', 'The match goes on while this is open.', 'Back to the board', resume, 'Leave match', () => { leaveOnline(); openMenu(); });
+    else showActions('Paused', 'Pips: ' + playerName(1) + ' ' + pips(st, 1) + ' · ' + playerName(2) + ' ' + pips(st, 2), 'Resume', resume, 'Main menu', openMenu);
+  }
+  function resume() {
+    if (state !== 'paused') return;
+    state = 'playing';
+    last = performance.now();
+    hideOverlay();
+  }
+  function setSound(on) {
+    soundOn = on; store.set('sound', on);
+    btnSound.setAttribute('aria-pressed', String(on));
+    btnSound.setAttribute('aria-label', on ? 'Sound on' : 'Sound off');
+  }
+  function keysReset() { kbd = false; }
+
+  // ── input ─────────────────────────────────────────
+  function canPlay() { return state === 'playing' && !winner && phase === 'move' && myTurn() && !anims.length && (mode !== 'online' || (net && net.ready)); }
+  function tryMoveTo(m) {
+    const same = legalNow().filter(x => x.from === m.from && x.to === m.to).sort((a, b) => b.die - a.die);
+    playMove(same[0] || m);
+  }
+  canvas.addEventListener('pointerdown', e => {
+    audio();
+    kbd = false;
+    if (!canPlay()) return;
+    const l = toLocal(e.clientX, e.clientY);
     const legal = legalNow();
-    // tocco su una destinazione?
     if (selected !== null) {
       const targets = legal.filter(m => m.from === selected);
       let hit = null;
-      for (const m of targets) {
-        if (m.to === 0 || m.to === 25) { if (l.x > BW - TRAY - 10) hit = m; continue; }
-        if (Math.abs(l.x - pointX(m.to)) < PW / 2 && (isTop(m.to) ? l.y < BH / 2 : l.y > BH / 2)) hit = hit || m;
-      }
-      if (hit) {
-        // se lo stesso arrivo si raggiunge con due dadi diversi preferisci quello più grande
-        const same = targets.filter(m => m.to === hit.to);
-        doMove(same.sort((a, b) => b.die - a.die)[0]);
-        return;
-      }
+      const inTray = l.x > BW - TRAY - 10 && l.x < BW + 10;
+      for (const m of targets) if ((m.to === 0 || m.to === 25) && inTray) hit = m;
+      if (!hit) { const i = pointAt(l); hit = targets.find(m => m.to === i) || null; }
+      if (hit) { tryMoveTo(hit); return; }
     }
-    // selezione di una pedina
     if (st.bar[turn]) { if (legal.some(m => m.from === 0)) { selected = 0; sfx.click(); } return; }
-    for (let i = 1; i <= 24; i++) {
-      if (Math.abs(l.x - pointX(i)) < PW / 2 && (isTop(i) ? l.y < BH / 2 : l.y > BH / 2)) {
-        if (legal.some(m => m.from === i)) { selected = i; sfx.click(); }
-        else { selected = null; if (st.b[i] * sign(turn) > 0) sfx.tone(170, 0.08, 'square', 0.06); }
-        return;
-      }
+    const i = pointAt(l);
+    if (i > 0) {
+      if (legal.some(m => m.from === i)) { selected = selected === i ? null : i; sfx.click(); }
+      else { selected = null; if (st.b[i] * sign(turn) > 0) sfx.no(); }
+      return;
     }
     selected = null;
-  }
-  function keyDown(code) { if (code === 'KeyZ' || code === 'Backspace') undo(); if ((code === 'Enter' || code === 'Space') && phase === 'done') aiTimer = 0; }
-
-  function demo(n) {
-    st = fresh(); winner = 0; anims = []; turn = 1; rollAnim = 0; phase = 'move';
-    if (n === 2) { st.b = Array(25).fill(0); Object.assign(st.b, { 1: 3, 2: 3, 3: 2, 4: 2, 5: 1, 6: 2, 20: -3, 21: -4, 22: -2, 24: -2, 19: -2 }); st.off = [0, 2, 2]; }
-    if (n === 3) { Object.assign(st.b, { 24: 1, 13: 4, 8: 2, 6: 4, 5: 2, 7: 1, 1: -2, 12: -4, 17: -3, 19: -4, 20: -2 }); st.bar = [0, 1, 0]; }
-    dice = n === 3 ? [5, 5, 5, 5] : n === 2 ? [6, 4] : [3, 1]; diceUsed = n === 3 ? [5] : []; moves = []; turnStart = clone(st); legalCache = null;
-    if (n === 1) selected = 8; else if (n === 2) selected = 6; else selected = 0;
-    PP.game.update = () => {};
-  }
-
-  function icon(c, S) {
-    c.fillStyle = '#4a2a13'; c.fillRect(0, 0, S, S);
-    c.fillStyle = '#1f5b46'; c.fillRect(S * 0.18, S * 0.18, S * 0.64, S * 0.64);
-    const tri = (x, up, col) => { c.fillStyle = col; c.beginPath(); if (up) { c.moveTo(x - S * 0.05, S * 0.82); c.lineTo(x + S * 0.05, S * 0.82); c.lineTo(x, S * 0.5); } else { c.moveTo(x - S * 0.05, S * 0.18); c.lineTo(x + S * 0.05, S * 0.18); c.lineTo(x, S * 0.5); } c.fill(); };
-    for (let i = 0; i < 6; i++) { const x = S * (0.23 + i * 0.108); tri(x, true, i % 2 ? '#c9b48a' : '#8f2d22'); tri(x, false, i % 2 ? '#8f2d22' : '#c9b48a'); }
-    const ck = (x, y, p) => { const g = c.createRadialGradient(x - 8, y - 8, 2, x, y, S * 0.06); if (p === 1) { g.addColorStop(0, '#fff'); g.addColorStop(1, '#d9d2c2'); } else { g.addColorStop(0, '#555'); g.addColorStop(1, '#111'); } c.fillStyle = g; c.beginPath(); c.arc(x, y, S * 0.05, 0, 7); c.fill(); };
-    ck(S * 0.23, S * 0.77, 1); ck(S * 0.23, S * 0.67, 1); ck(S * 0.77, S * 0.23, 2); ck(S * 0.77, S * 0.33, 2);
-    const dd = (x, y, n) => { c.save(); c.translate(x, y); c.rotate(n === 5 ? 0.2 : -0.15); c.fillStyle = '#fbf6ea'; c.beginPath(); c.roundRect(-S * 0.07, -S * 0.07, S * 0.14, S * 0.14, S * 0.025); c.fill(); c.fillStyle = '#2a1a0e'; const P = n === 5 ? [[-1, -1], [1, -1], [0, 0], [-1, 1], [1, 1]] : [[-1, -1], [0, 0], [1, 1]]; for (const [a, b] of P) { c.beginPath(); c.arc(a * S * 0.035, b * S * 0.035, S * 0.012, 0, 7); c.fill(); } c.restore(); };
-    dd(S * 0.44, S * 0.5, 5); dd(S * 0.6, S * 0.52, 3);
-  }
-
-  const realUpdate = update;
-  PP.run({
-    id: GAME_ID,
-    title: 'Backgammon',
-    intro: 'Move all your checkers home and bear them off first.\nRoll, hit lone checkers, and avoid being hit.',
-    choices: () => [
-      { label: 'Opponent', options: MODES, value: mode, onChange: i => { mode = i; store.set('mode', i); PP.showMain(); } },
-      ...(mode === 0 ? [{ label: 'Difficulty', options: LEVELS, value: level, onChange: i => { level = i; store.set('level', i); PP.showMain(); } }] : []),
-    ],
-    bestText: () => { if (mode) return ''; const s = store.get(`stats-${level}`, { w: 0, l: 0 }); return `${LEVELS[level]}: ${s.w} wins · ${s.l} losses`; },
-    pauseText: () => `Pips: ${pips(st, 1)} – ${pips(st, 2)}`,
-    init() { mode = store.get('mode', 0); level = store.get('level', 1); st = fresh(); },
-    start() { PP.game.update = realUpdate; PP.game.overDelay = 650; start(); },
-    update, draw, pointerDown, keyDown, demo, icon,
   });
+  canvas.addEventListener('contextmenu', e => e.preventDefault());
+
+  document.addEventListener('keydown', e => {
+    if (document.querySelector('.ppl')) return; // online lobby is open
+    const onButton = e.target && e.target.tagName === 'BUTTON';
+    if ((e.code === 'Escape' || e.code === 'KeyP') && !e.repeat) {
+      e.preventDefault();
+      if (state === 'playing') pause(); else if (state === 'paused') resume();
+      return;
+    }
+    if (!startEl.classList.contains('hidden')) return; // start screen: keyboard goes to its buttons
+    if (!overlay.classList.contains('hidden')) {
+      if ((e.code === 'Enter' || e.code === 'Space') && !onButton) { e.preventDefault(); ovActions.primary && ovActions.primary(); }
+      return;
+    }
+    if (e.code.startsWith('Arrow') || e.code === 'Space' || e.code === 'Enter' || e.code === 'Backspace') e.preventDefault();
+    if (onButton) e.target.blur();
+    if (state !== 'playing') return;
+    if (e.code === 'KeyZ' || e.code === 'KeyU' || e.code === 'Backspace') { playUndo(); return; }
+    if (e.code === 'KeyD') { playDone(); return; }
+    if ((e.code === 'Enter' || e.code === 'Space') && phase === 'done') { playDone(); return; }
+    if (!canPlay()) return;
+    const ch = choices();
+    if (!ch.length) return;
+    if (e.code === 'ArrowLeft' || e.code === 'ArrowUp') { if (kbd) cursor = (cursor - 1 + ch.length) % ch.length; kbd = true; }
+    else if (e.code === 'ArrowRight' || e.code === 'ArrowDown') { if (kbd) cursor = (cursor + 1) % ch.length; kbd = true; }
+    else if (e.code === 'KeyX') { selected = null; cursor = 0; }
+    else if (e.code === 'Enter' || e.code === 'Space') {
+      kbd = true;
+      const c = ch[Math.min(cursor, ch.length - 1)];
+      if (c.from !== undefined) { selected = c.from; cursor = 0; sfx.click(); }
+      else tryMoveTo(c.move);
+    }
+  });
+
+  function press(btn, fn) { btn.addEventListener('click', e => { audio(); sfx.click(); btn.blur(); fn(e); }); }
+  segBtns.forEach(b => press(b, () => { level = Number(b.dataset.level); store.set('level', level); paintLevel(); }));
+  press($('btn-cpu'), () => startLocal('cpu', level));
+  press($('btn-duo'), () => startLocal('duo'));
+  press($('btn-online'), () => {
+    if (!window.PewPlayLobby) return;
+    window.PewPlayLobby.open({ game: GAME_ID, max: 2, title: 'Play online', gameTitle: 'Backgammon', onReady: startOnline, onCancel: openMenu });
+  });
+  press(ovPrimary, () => ovActions.primary && ovActions.primary());
+  press(ovSecondary, () => ovActions.secondary && ovActions.secondary());
+  press(btnPause, () => { if (state === 'playing') pause(); else if (state === 'paused') resume(); });
+  press(btnSound, () => setSound(!soundOn));
+  press(btnUndo, playUndo);
+  press(btnDone, playDone);
+  for (const b of [btnPause, btnSound, btnUndo, btnDone]) b.addEventListener('pointerdown', e => e.stopPropagation());
+
+  // online: whoever stays away too long leaves the match, so the other player is not stuck
+  let awayTimer = 0;
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) {
+      pause();
+      if (room) awayTimer = setTimeout(() => {
+        if (document.hidden && room) { leaveOnline(); state = 'over'; showActions('Match over', 'You were away too long and left the online match.', 'Main menu', openMenu, null, null); }
+      }, AWAY_LIMIT);
+    } else clearTimeout(awayTimer);
+  });
+  window.addEventListener('pagehide', () => leaveOnline());
+  window.addEventListener('resize', resize);
+
+  // ── start ─────────────────────────────────────────
+  setSound(soundOn);
+  resize();
+  st = fresh();
+  openMenu();
+  requestAnimationFrame(t => { last = t; frame(t); });
 })();
