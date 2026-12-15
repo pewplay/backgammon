@@ -1,16 +1,24 @@
 {
   "$schema": "https://raw.githubusercontent.com/pewplay/pewplay/main/schema/game.schema.json",
   "title": "Backgammon",
-  "description": "Roll the dice, hit lone checkers and race all fifteen home to bear off first in classic Backgammon vs the computer or a friend. Free in your browser.",
-  "about": "Backgammon is one of the oldest board games still played today, a mix of luck and strategy for two players. Each side has fifteen checkers that race in opposite directions around a board of twenty-four triangles. Roll two dice and move your checkers by those numbers; doubles let you move four times.\n\nA single checker on a point is a blot: land on it and it goes to the bar, from where it has to re-enter before anything else can move. Two or more checkers make a safe point that your opponent cannot land on. Once all your checkers are in your home board you can start bearing them off, and the first player to remove all fifteen wins, with a gammon or backgammon for a big victory.\n\nThe game follows the full rules, highlights every legal move and lets you undo before confirming your turn.",
-  "howToPlay": "Tap a checker to see where it can go, then tap a highlighted point. Each die is a separate move, and you must use both dice if you can. Hit single enemy checkers to send them to the bar and avoid leaving your own alone. Bring all fifteen checkers into your home board, then bear them off; the first to clear the board wins.",
+  "description": "Roll the dice, hit lone checkers and bear off all fifteen first in classic Backgammon vs the computer, a friend on one device or online. Free.",
+  "about": "Backgammon is one of the oldest board games still played today, a mix of luck and strategy for two players. Each side has fifteen checkers that race in opposite directions around a board of twenty-four triangles. Roll two dice and move your checkers by those numbers; doubles let you move four times.\n\nA single checker on a point is a blot: land on it and it goes to the bar, from where it has to re-enter before anything else can move. Two or more checkers make a safe point that your opponent cannot land on. Once all your checkers are in your home board you can start bearing them off, and the first player to remove all fifteen wins, with a gammon or backgammon for a big victory.\n\nPlay against the computer on Easy, Normal or Hard, pass one device between two players, or play online: share a match code with a friend or join a quick match. The board is clean and easy to read in light and dark mode, every legal move is highlighted and you can undo before confirming your turn.",
+  "howToPlay": "Tap a checker that can move (it has a ring), then tap one of the highlighted points. Each die is a separate move, and you must use both dice if you can. Hit single enemy checkers to send them to the bar and avoid leaving your own alone. Bring all fifteen checkers into your home board, bear them off, and press Done to end each turn.",
   "controls": [
     {
       "input": "Click / Tap",
       "action": "Select a checker, then a highlighted point"
     },
     {
-      "input": "Done / Enter",
+      "input": "Arrow keys",
+      "action": "Choose a checker or a destination"
+    },
+    {
+      "input": "Enter / Space",
+      "action": "Pick the checker, move it, or end the turn"
+    },
+    {
+      "input": "Done / D",
       "action": "Confirm your turn"
     },
     {
@@ -25,7 +33,7 @@
   "tips": [
     "Making points in your home board blocks the checkers your opponent has on the bar.",
     "Avoid leaving blots within six points of an enemy checker whenever you can.",
-    "When you are far ahead in the race, stop hitting and run your checkers home.",
+    "When you are far ahead in the race (check the pip count), stop hitting and run your checkers home.",
     "Six consecutive points form a prime that no checker can jump over."
   ],
   "faq": [
@@ -34,8 +42,12 @@
       "answer": "Yes. Backgammon is free and runs in your browser, with no download or sign-up."
     },
     {
-      "question": "Can I play Backgammon on a phone or tablet?",
-      "answer": "Yes. Tap a checker and then a highlighted point. On a phone held upright the board rotates to make the checkers bigger; landscape works too."
+      "question": "Can I play Backgammon online with a friend?",
+      "answer": "Yes. Choose Online, create a match and send the six-letter code to a friend, or join a quick match with the next player who is waiting. There is no chat, only the game."
+    },
+    {
+      "question": "Can two people play on the same device?",
+      "answer": "Yes. Choose 2 players: White and Black take turns on one phone, tablet or computer, pressing Done to pass the turn."
     },
     {
       "question": "Are all the official rules included?",
@@ -48,7 +60,8 @@
     "dice",
     "board game",
     "strategy",
-    "two player"
+    "two player",
+    "multiplayer"
   ],
   "author": "PewPlay",
   "playMode": "Both",
