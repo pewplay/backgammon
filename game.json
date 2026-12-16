@@ -2,7 +2,7 @@
   "$schema": "https://raw.githubusercontent.com/pewplay/pewplay/main/schema/game.schema.json",
   "title": "Backgammon",
   "description": "Roll the dice, hit lone checkers and bear off all fifteen first in classic Backgammon vs the computer, a friend on one device or online. Free.",
-  "about": "Backgammon is one of the oldest board games still played today, a mix of luck and strategy for two players. Each side has fifteen checkers that race in opposite directions around a board of twenty-four triangles. Roll two dice and move your checkers by those numbers; doubles let you move four times.\n\nA single checker on a point is a blot: land on it and it goes to the bar, from where it has to re-enter before anything else can move. Two or more checkers make a safe point that your opponent cannot land on. Once all your checkers are in your home board you can start bearing them off, and the first player to remove all fifteen wins, with a gammon or backgammon for a big victory.\n\nPlay against the computer on Easy, Normal or Hard, pass one device between two players, or play online: share a match code with a friend or join a quick match. The board is clean and easy to read in light and dark mode, every legal move is highlighted and you can undo before confirming your turn.",
+  "about": "Backgammon is one of the oldest board games still played today, a mix of luck and strategy for two players. Each side has fifteen checkers that race in opposite directions around a board of twenty-four triangles. Roll two dice and move your checkers by those numbers; doubles let you move four times.\n\nA single checker on a point is a blot: land on it and it goes to the bar, from where it has to re-enter before anything else can move. Two or more checkers make a safe point that your opponent cannot land on. Once all your checkers are in your home board you can start bearing them off, and the first player to remove all fifteen wins, with a gammon or backgammon for a big victory.\n\nPlay against the computer on Easy, Normal or Hard, pass one device between two players, or play online: share a match code with a friend or join a quick match. The walnut-and-cream board is clean and easy to read in light and dark mode, every legal move is highlighted with an amber ring, the pip counts sit big at the top centre, and you can undo before confirming your turn. The red button at the top right toggles fullscreen from inside the game, and online a small ping readout sits at the bottom left.",
   "howToPlay": "Tap a checker that can move (it has a ring), then tap one of the highlighted points. Each die is a separate move, and you must use both dice if you can. Hit single enemy checkers to send them to the bar and avoid leaving your own alone. Bring all fifteen checkers into your home board, bear them off, and press Done to end each turn.",
   "controls": [
     {
@@ -26,8 +26,12 @@
       "action": "Take back the moves of this turn"
     },
     {
+      "input": "Red button, top right",
+      "action": "Fullscreen on/off (also in the menu)"
+    },
+    {
       "input": "Esc / P",
-      "action": "Pause"
+      "action": "Pause (in fullscreen, Esc leaves fullscreen)"
     }
   ],
   "tips": [

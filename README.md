@@ -2,13 +2,15 @@
 
 ▶ **[Play Backgammon on PewPlay](https://www.pewplay.com/backgammon/)** — free, in your browser, no download.
 
-Roll the dice, hit lone checkers and bear off all fifteen first in classic Backgammon vs the computer, a friend on one device or online. Free.
+Classic Backgammon on a walnut-and-cream board: roll the dice, hit lone checkers and bear off all fifteen first, against the computer, a friend on one device or a rival online. Free.
 
 Play against the computer (Easy, Normal, Hard), with two players on one device, or online with a match code or a quick match.
 
 ## How to play
 
-Tap a checker that can move (it has a ring), then tap one of the highlighted points. Each die is a separate move, and you must use both dice if you can. Hit single enemy checkers to send them to the bar and avoid leaving your own alone. Bring all fifteen checkers into your home board, bear them off, and press Done to end each turn.
+Tap a checker that can move (it has an amber ring), then tap one of the highlighted points. Each die is a separate move, and you must use both dice if you can. Hit single enemy checkers to send them to the bar and avoid leaving your own alone. Bring all fifteen checkers into your home board, bear them off, and press Done to end each turn.
+
+The mode sits at the top left and the pip counts big at the top centre, with the turn status between them; online, a small ping readout sits at the bottom left. The red button at the top right toggles fullscreen from inside the game, menu included.
 
 | Input | Action |
 |---|---|
@@ -17,7 +19,8 @@ Tap a checker that can move (it has a ring), then tap one of the highlighted poi
 | Enter / Space | Pick the checker, move it, or end the turn |
 | Done / D | Confirm your turn |
 | Undo / Z | Take back the moves of this turn |
-| Esc / P | Pause |
+| Red button, top right | Fullscreen on/off (also in the menu) |
+| Esc / P | Pause (in fullscreen, Esc leaves fullscreen) |
 
 ## Run it locally
 
