@@ -681,9 +681,23 @@
     room.replaceState(s).catch(() => {});
   }
   const okNum = (v, a, b) => Number.isInteger(v) && v >= a && v <= b;
+  // Firebase RTDB drops null/0-ish holes: arrays arrive as objects with
+  // numeric keys and missing entries (empty points are 0 and vanish).
+  // Rebuild fixed-length arrays before validating, or every relay
+  // snapshot is rejected and the guest never sees the board.
+  const arr = (v, len) => {
+    const out = new Array(len).fill(0);
+    if (Array.isArray(v)) v.forEach((x, i) => { if (i < len) out[i] = x; });
+    else if (v && typeof v === 'object') for (const k in v) { const i = +k; if (i >= 0 && i < len) out[i] = v[k]; }
+    return out;
+  };
+  const list = v => Array.isArray(v) ? v
+    : (v && typeof v === 'object' ? Object.keys(v).sort((a, b) => a - b).map(k => v[k]) : []);
   function guestSnap(s) {
     if (!net || net.host || !s || !Number.isInteger(s.mid) || !Number.isInteger(s.n)) return;
-    if (!Array.isArray(s.b) || s.b.length !== 24 || !s.b.every(v => okNum(v, -15, 15))) return;
+    s.b = arr(s.b, 24); s.bar = arr(s.bar, 2); s.off = arr(s.off, 2);
+    s.d = list(s.d); s.u = list(s.u);
+    if (!s.b.every(v => okNum(v, -15, 15))) return;
     if (s.mid === net.mid && s.n <= net.n) return;            // old or out of order
     if (s.mid === net.mid && s.ack < net.req) { if (!net.pending) net.pendingAt = performance.now(); net.pending = s; return; }   // my moves are still on their way
     applySnap(s);
