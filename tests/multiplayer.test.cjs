@@ -96,9 +96,9 @@ function chooseMove(snap) {
   for (const q of seqs) { const v = evalFor(q.s, snap.t); if (v > bv) { bv = v; best = q; } }
   return best.path[0];
 }
-// --- geometry: viewport 1100x800, view x=125 y=66 s=0.85 (see resize()) ---
+// --- geometry: viewport 1100x800, view x=163.16 y=120 s=0.7737 (see resize()) ---
 const BW = 1000, BH = 760, M = 20, TRAY = 80, BAR = 60, PW = (BW - 2 * M - TRAY - BAR) / 12;
-const VX = 125, VY = 66, VS = 0.85;
+const VX = 163.16, VY = 120, VS = 588 / 760;
 function pointXY(point, flipped) {
   const d = flipped ? 25 - point : point;
   const col = d <= 12 ? 12 - d : d - 13;
@@ -151,8 +151,9 @@ function pointXY(point, flipped) {
     name: document.getElementById('ov-name').textContent,
     text: document.getElementById('ov-text').textContent,
     primary: document.getElementById('ov-primary').textContent,
-    status: document.getElementById('hud-status').textContent,
-    pips: document.getElementById('hud-pips').textContent,
+    status: document.getElementById('sb-status').textContent,
+    pips: document.getElementById('sb-pips-l').textContent + '/' + document.getElementById('sb-pips-r').textContent,
+    ping: document.getElementById('ping').classList.contains('hidden') ? 'hidden' : document.getElementById('ping-ms').textContent,
     doneDisabled: document.getElementById('btn-done').disabled,
   }));
   const show = async label => console.log(label, 'HOST', JSON.stringify(await info(host)), 'GUEST', JSON.stringify(await info(guest)));

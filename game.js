@@ -18,14 +18,14 @@
   const COL = {};
   const THEMES = {
     light: {
-      bg: '#f7f7fa', frame: '#d6c7ac', felt: '#f6f0e4', bar: '#d6c7ac', tray: '#ece2cf', trayLine: '#cdbd9f',
+      bg: '#e9dcc0', bg2: '#d9c096', frame: '#8a6544', frameEdge: '#6d4c2f', felt: '#f6f0e4', bar: '#a97e57', tray: '#ece2cf', trayLine: '#cdbd9f',
       ptA: '#c4603f', ptB: '#4f7d99', white: '#ffffff', whiteRing: '#9c9486', black: '#2a2a33', blackRing: '#6b6b7d',
-      die: '#ffffff', dieRing: '#b9b0a0', pip: '#161622', sel: '#6a4af0', hint: 'rgba(106,74,240,.55)', target: 'rgba(106,74,240,.6)', zone: 'rgba(106,74,240,.16)',
+      die: '#ffffff', dieRing: '#b9b0a0', pip: '#161622', sel: '#d97706', hint: 'rgba(217,119,6,.6)', target: 'rgba(217,119,6,.65)', zone: 'rgba(217,119,6,.18)',
     },
     dark: {
-      bg: '#0a0a0f', frame: '#2a2a38', felt: '#1c1c27', bar: '#2a2a38', tray: '#14141d', trayLine: '#353546',
-      ptA: '#b4573a', ptB: '#3f7396', white: '#f4f0e6', whiteRing: '#9c9486', black: '#0e0e14', blackRing: '#8e8ea3',
-      die: '#f4f0e6', dieRing: '#6b6b7d', pip: '#161622', sel: '#9d86ff', hint: 'rgba(157,134,255,.6)', target: 'rgba(157,134,255,.65)', zone: 'rgba(157,134,255,.16)',
+      bg: '#241a12', bg2: '#170f09', frame: '#4a3421', frameEdge: '#332315', felt: '#3d2f21', bar: '#4a3421', tray: '#2e2118', trayLine: '#5a4630',
+      ptA: '#b4573a', ptB: '#3f7396', white: '#f4f0e6', whiteRing: '#9c9486', black: '#14100c', blackRing: '#a08b6d',
+      die: '#f4f0e6', dieRing: '#6b6b7d', pip: '#161622', sel: '#f0a832', hint: 'rgba(240,168,50,.65)', target: 'rgba(240,168,50,.7)', zone: 'rgba(240,168,50,.2)',
     },
   };
   function applyTheme() {
@@ -50,8 +50,11 @@
   const overlay = $('overlay'), ovTitle = $('ov-title'), ovText = $('ov-text');
   const startEl = $('start'), recordEl = $('record');
   const ovPrimary = $('ov-primary'), ovSecondary = $('ov-secondary');
-  const btnPause = $('btn-pause'), btnSound = $('btn-sound');
-  const hudEl = $('hud'), hudDot = $('hud-dot'), hudStatus = $('hud-status'), hudPips = $('hud-pips');
+  const btnPause = $('btn-pause'), btnSound = $('btn-sound'), btnFs = $('btn-fullscreen');
+  const hudMode = $('hud-mode'), hudModeName = $('hud-mode-name'), hudModeSub = $('hud-mode-sub');
+  const scoreEl = $('scoreboard'), sbStatus = $('sb-status'), pingEl = $('ping'), pingMs = $('ping-ms');
+  const sbSide = [$('sb-side-l'), $('sb-side-r')], sbName = [$('sb-name-l'), $('sb-name-r')];
+  const sbPips = [$('sb-pips-l'), $('sb-pips-r')], sbOff = [$('sb-off-l'), $('sb-off-r')];
   const actionsBar = $('turn-actions'), btnUndo = $('btn-undo'), btnDone = $('btn-done');
   const segBtns = Array.from(document.querySelectorAll('.seg-btn'));
 
@@ -379,8 +382,10 @@
     // .hud in style.css); Undo/Done sotto (26 px dal fondo, 48 px di altezza) o, col telefono in orizzontale,
     // a destra (24 px dal lato, 110 px di larghezza); GAP tra pulsanti e tavola; più la zona sicura (SAFE)
     const short = H <= 520 && W > H;
-    const top = SAFE.t + 16 + (short ? 34 : 38) + 12;
-    const bottom = SAFE.b + (short ? EDGE : CTRL_BOTTOM + 48 + GAP);
+    const narrow = W <= 640 && !short;
+    // zero-bar HUD: mode + scoreboard row on top (two rows on a portrait phone)
+    const top = SAFE.t + (narrow ? 14 + 42 + 10 + 76 + 12 : short ? 14 + 62 + 10 : 18 + 88 + 14);
+    const bottom = SAFE.b + (short ? EDGE : CTRL_BOTTOM + 52 + GAP);
     const right = SAFE.r + (short ? CTRL_SIDE + 110 + GAP : EDGE), left = SAFE.l + EDGE;
     const rot = H > W * 1.1;
     const w = rot ? BH : BW, h = rot ? BW : BH;
@@ -428,7 +433,11 @@
   function ring(x, y, r, c, w) { ctx.strokeStyle = c; ctx.lineWidth = w; ctx.beginPath(); ctx.arc(x, y, r, 0, Math.PI * 2); ctx.stroke(); }
   function disc(x, y, r, c) { ctx.fillStyle = c; ctx.beginPath(); ctx.arc(x, y, r, 0, Math.PI * 2); ctx.fill(); }
   function drawBoard() {
+    ctx.save();
+    ctx.shadowColor = 'rgba(40,26,12,.45)'; ctx.shadowBlur = 34; ctx.shadowOffsetY = 14;
     rr(0, 0, BW, BH, 22); ctx.fillStyle = COL.frame; ctx.fill();
+    ctx.restore();
+    rr(3, 3, BW - 6, BH - 6, 19); ctx.strokeStyle = COL.frameEdge; ctx.lineWidth = 3; ctx.stroke();
     ctx.fillStyle = COL.felt;
     ctx.fillRect(M, M, PW * 6, BH - 2 * M);
     ctx.fillRect(M + PW * 6 + BAR, M, PW * 6, BH - 2 * M);
@@ -445,16 +454,22 @@
     }
   }
   function checker(x, y, p) {
+    ctx.save();
+    ctx.shadowColor = 'rgba(40,26,12,.35)'; ctx.shadowBlur = 5; ctx.shadowOffsetY = 3;
     disc(x, y, CR, p === 1 ? COL.white : COL.black);
+    ctx.restore();
     ring(x, y, CR - 1.5, p === 1 ? COL.whiteRing : COL.blackRing, 3);
     ring(x, y, CR * 0.55, p === 1 ? COL.whiteRing : COL.blackRing, 2);
+    disc(x - CR * 0.34, y - CR * 0.38, CR * 0.2, p === 1 ? 'rgba(255,255,255,.9)' : 'rgba(255,255,255,.28)');
   }
   const PIPS = { 1: [[0, 0]], 2: [[-1, -1], [1, 1]], 3: [[-1, -1], [0, 0], [1, 1]], 4: [[-1, -1], [1, -1], [-1, 1], [1, 1]], 5: [[-1, -1], [1, -1], [0, 0], [-1, 1], [1, 1]], 6: [[-1, -1], [1, -1], [-1, 0], [1, 0], [-1, 1], [1, 1]] };
   function die(x, y, n, size, used, rollT) {
     ctx.save(); ctx.translate(x, y);
     if (rollT > 0) ctx.rotate(rollT * 6);
     ctx.globalAlpha = used ? 0.35 : 1;
+    ctx.shadowColor = 'rgba(40,26,12,.4)'; ctx.shadowBlur = 8; ctx.shadowOffsetY = 4;
     rr(-size / 2, -size / 2, size, size, size * 0.18); ctx.fillStyle = COL.die; ctx.fill();
+    ctx.shadowColor = 'transparent'; ctx.shadowBlur = 0; ctx.shadowOffsetY = 0;
     ctx.strokeStyle = COL.dieRing; ctx.lineWidth = 2; ctx.stroke();
     const show = rollT > 0 ? 1 + Math.floor((rollT * 40) % 6) : n;
     for (const [a, b] of PIPS[show]) disc(a * size * 0.26, b * size * 0.26, size * 0.09, COL.pip);
@@ -486,7 +501,9 @@
 
   function draw() {
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    ctx.fillStyle = COL.bg; ctx.fillRect(0, 0, W, H);
+    const grad = ctx.createLinearGradient(0, 0, 0, H);
+    grad.addColorStop(0, COL.bg); grad.addColorStop(1, COL.bg2);
+    ctx.fillStyle = grad; ctx.fillRect(0, 0, W, H);
     if (!st) return;
     boardTransform();
     drawBoard();
@@ -546,11 +563,21 @@
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   }
 
-  // ── HUD (HTML, so text keeps the page contrast) ──
+  // ── HUD (HTML): mode top-left, pip scoreboard + status top-centre,
+  // mini ping bottom-left (online only). No pills, no chips. ──
   let hudCache = '';
   function hud() {
-    if (state === 'menu' || !st) { hudEl.classList.add('hidden'); actionsBar.classList.add('hidden'); return; }
-    hudEl.classList.remove('hidden');
+    const inGame = state !== 'menu' && st;
+    hudMode.classList.toggle('hidden', !inGame);
+    scoreEl.classList.toggle('hidden', !inGame);
+    const ping = inGame && mode === 'online' && net && net.rtt != null;
+    pingEl.classList.toggle('hidden', !ping);
+    if (ping) {
+      const ms = Math.round(net.rtt);
+      pingMs.textContent = ms + ' ms';
+      pingEl.className = ms <= 150 ? '' : ms <= 400 ? 'warn' : 'bad';
+    }
+    if (!inGame) { actionsBar.classList.add('hidden'); hudCache = ''; return; }
     let status;
     if (winner) status = playerName(winner) + (playerName(winner) === 'You' ? ' win!' : ' wins!');
     else if (mode === 'online' && net && !net.ready) status = 'Getting the board…';
@@ -561,14 +588,24 @@
     else if (phase === 'done') status = mode === 'duo' ? (turn === 1 ? 'White' : 'Black') + ': press Done' : 'Press Done to end your turn';
     else status = mode === 'duo' ? (turn === 1 ? "White's move" : "Black's move") : 'Your move' + (mode === 'online' && net ? ' (' + (net.me === 1 ? 'White' : 'Black') + ')' : '');
     const fp = mode === 'online' && net && net.me === 2 ? [2, 1] : [1, 2];
-    const pipsTxt = 'Pips: ' + fp.map(p => playerName(p) + ' ' + pips(st, p)).join(' · ');
+    const modeName = mode === 'cpu' ? 'vs Computer' : mode === 'duo' ? '2 players' : 'Online';
+    const modeSub = mode === 'cpu' ? LEVELS[level] + ' · bear off all 15'
+      : mode === 'duo' ? 'White vs Black · one device'
+      : 'You are ' + (net && net.me === 2 ? 'Black' : 'White') + ' · bear off all 15';
     const showBtns = !winner && myTurn() && (phase === 'move' || phase === 'done') && state !== 'over';
-    const key = status + '|' + pipsTxt + '|' + turn + '|' + showBtns + '|' + diceUsed.length + '|' + phase;
+    const key = [status, modeName, modeSub, turn, showBtns, diceUsed.length, phase,
+      fp.map(p => pips(st, p) + '/' + st.off[p]).join(',')].join('|');
     if (key === hudCache) return;
     hudCache = key;
-    hudStatus.textContent = status;
-    hudPips.textContent = pipsTxt;
-    hudDot.className = 'hud-dot ' + (turn === 1 ? 'white' : 'black');
+    hudModeName.textContent = modeName;
+    hudModeSub.textContent = modeSub;
+    sbStatus.textContent = status;
+    fp.forEach((p, i) => {
+      sbName[i].textContent = playerName(p);
+      sbPips[i].textContent = pips(st, p);
+      sbOff[i].textContent = st.off[p] + ' off' + (st.bar[p] ? ' · ' + st.bar[p] + ' on the bar' : '');
+      sbSide[i].classList.toggle('turn', !winner && turn === p);
+    });
     actionsBar.classList.toggle('hidden', !showBtns);
     btnUndo.disabled = !diceUsed.length;
     btnDone.disabled = phase !== 'done';
@@ -614,13 +651,15 @@
     room = r;
     mode = 'online';
     net = {
-      host: r.isHost, me: r.isHost ? 1 : 2, mid: 0, n: 0, req: 0, ack: 0, sentVer: -1, ready: r.isHost,
+      host: r.isHost, me: r.isHost ? 1 : 2, mid: 0, n: 0, req: 0, ack: 0, sentVer: -1, ready: r.isHost, rtt: null,
       again: new Set(), lastSeen: performance.now(), waiting: false, restore: null, hb: 0, timers: [], pending: null,
     };
     if (net.host) r.markPlaying();
     const handle = (k, d) => {
       if (!net) return;
       heard();
+      if (k === 'ping') { sendMsg('pong', d); return; }   // mini ping readout (older clients ignore it)
+      if (k === 'pong') { if (d && d.t) { const r = performance.now() - d.t; net.rtt = net.rtt == null ? r : net.rtt + (r - net.rtt) * 0.4; } return; }
       if (k === 'hb') return;
       if (net.host) {
         if (k === 'again') { net.again.add('guest'); maybeRematch(); return; }
@@ -651,6 +690,9 @@
       room.setMine({ hb: net.hb }).catch(() => {});
     }, 2000));
     net.timers.push(setInterval(watchdog, 500));
+    const probe = () => sendMsg('ping', { t: performance.now() });
+    probe();
+    net.timers.push(setInterval(probe, 2000));
     hideOverlay();
     state = 'playing';
     if (net.host) newOnlineMatch();
@@ -855,6 +897,7 @@
     if (document.querySelector('.ppl')) return; // online lobby is open
     const onButton = e.target && e.target.tagName === 'BUTTON';
     if ((e.code === 'Escape' || e.code === 'KeyP') && !e.repeat) {
+      if (e.code === 'Escape' && fsElement()) return; // Esc leaves fullscreen, no pause
       e.preventDefault();
       if (state === 'playing') pause(); else if (state === 'paused') resume();
       return;
@@ -894,11 +937,35 @@
   });
   press(ovPrimary, () => ovActions.primary && ovActions.primary());
   press(ovSecondary, () => ovActions.secondary && ovActions.secondary());
+  // ── fullscreen: red button inside the game, menu included ──
+  // iPhone Safari has no element fullscreen: the button stays hidden.
+  // If the request is refused (iframe without allowfullscreen) it hides.
+  function fsElement() { return document.fullscreenElement || document.webkitFullscreenElement || null; }
+  function fsSupported() {
+    const el = document.documentElement;
+    return !!((document.fullscreenEnabled || document.webkitFullscreenEnabled) &&
+              (el.requestFullscreen || el.webkitRequestFullscreen));
+  }
+  function syncFs() { btnFs.setAttribute('aria-label', fsElement() ? 'Exit fullscreen' : 'Enter fullscreen'); }
+  if (!fsSupported()) btnFs.classList.add('hidden');
+  document.addEventListener('fullscreenchange', syncFs);
+  document.addEventListener('webkitfullscreenchange', syncFs);
+  press(btnFs, () => {
+    try {
+      let pr;
+      if (fsElement()) pr = document.exitFullscreen ? document.exitFullscreen() : document.webkitExitFullscreen();
+      else {
+        const el = document.documentElement;
+        pr = el.requestFullscreen ? el.requestFullscreen() : el.webkitRequestFullscreen();
+      }
+      if (pr && pr.catch) pr.catch(() => btnFs.classList.add('hidden'));
+    } catch (err) { btnFs.classList.add('hidden'); }
+  });
   press(btnPause, () => { if (state === 'playing') pause(); else if (state === 'paused') resume(); });
   press(btnSound, () => setSound(!soundOn));
   press(btnUndo, playUndo);
   press(btnDone, playDone);
-  for (const b of [btnPause, btnSound, btnUndo, btnDone]) b.addEventListener('pointerdown', e => e.stopPropagation());
+  for (const b of [btnPause, btnSound, btnFs, btnUndo, btnDone]) b.addEventListener('pointerdown', e => e.stopPropagation());
 
   // online: whoever stays away too long leaves the match, so the other player is not stuck
   let awayTimer = 0;
